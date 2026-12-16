@@ -351,15 +351,15 @@ elif page=='AI chat':
     messages=st.session_state.ai_messages
     if st.button('New conversation',key='chat_clear'):
         st.session_state.ai_messages=[]; st.rerun()
-    for msg in messages:
+    for msg_index,msg in enumerate(messages):
         with st.chat_message(msg['role']):
             st.markdown(msg['content'])
             if msg.get('sources'):
                 with st.expander('Headlines retrieved for this answer'):
-                    for item in msg['sources']:
+                    for item_index,item in enumerate(msg['sources']):
                         st.write(item['title'])
                         st.caption(item.get('date',''))
-                        if safe_url(item['link']): st.link_button('Open source',item['link'])
+                        if safe_url(item['link']): st.markdown('[Open source]('+item['link'].replace(' ', '%20').replace(')', '%29')+')')
     if messages:
         st.download_button('Download conversation',json.dumps(messages,indent=2,ensure_ascii=False),file_name='research_chat.json',mime='application/json',key='chat_export')
     prompt=st.chat_input('Ask about a stock, consumer trend, or investment thesis',max_chars=3000,disabled=not bool(api_key.strip()))
