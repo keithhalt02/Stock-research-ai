@@ -13,7 +13,7 @@ import pandas as pd
 import yfinance as yf
 
 st.set_page_config(page_title='Market Intelligence', page_icon='🔎', layout='wide')
-VERSION = '2.1'
+VERSION = '2.1.1'
 
 def stamp():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -172,7 +172,7 @@ def trends_csv(upload):
 for key,default in [('watch',[]),('evidence',[]),('research',{}),('feeds',{}),('scenarios',{})]:
     if key not in st.session_state: st.session_state[key]=default
 st.title('Market Intelligence')
-st.caption('v2.1 • Research first, conviction second • Optional free-plan AI chat')
+st.caption('v2.1.1 • Research first, conviction second • Optional free-plan AI chat')
 page=st.radio('Research desk',['Discover','Company','Valuation','Evidence','Watchlist','AI chat','AI review'],horizontal=True,label_visibility='collapsed')
 st.caption('Research tool, not a trading signal. Missing data is not zero. No automatic trades.')
 
@@ -336,7 +336,7 @@ elif page=='Watchlist':
         except Exception as exc: st.error(str(exc))
 
 elif page=='AI chat':
-    from urllib.error import HTTPError, URLError
+    from groq import Groq, APIStatusError, APIConnectionError
     st.header('Chat with your research analyst')
     st.caption('Real AI conversation via Groq. Free-plan limits apply. Not the ChatGPT subscription model. No automated trades.')
     st.link_button('Get a free-plan Groq API key','https://console.groq.com/keys')
@@ -410,9 +410,8 @@ elif page=='AI chat':
         with st.chat_message('assistant'):
             try:
                 with st.spinner('Investigating…'):
-                    req=Request('https://api.groq.com/openai/v1/chat/completions',data=json.dumps(payload).encode('utf-8'),headers={'Authorization':'Bearer '+api_key.strip(),'Content-Type':'application/json'},method='POST')
-                    with urlopen(req,timeout=75) as response:
-                        result=json.loads(response.read(2_000_000))
+                    with Groq(api_key=api_key.strip(), timeout=75.0, max_retries=0) as client:
+                        result=client.chat.completions.create(**payload).model_dump()
                     choice=result['choices'][0]
                     answer=choice['message'].get('content')
                     if not isinstance(answer,str) or not answer.strip():
@@ -422,12 +421,13 @@ elif page=='AI chat':
                 messages.extend([{'role':'user','content':prompt},{'role':'assistant','content':answer,'sources':headlines}])
                 st.session_state.ai_messages=messages[-100:]
                 st.rerun()
-            except HTTPError as exc:
-                error={401:'Invalid or expired API key.',403:'Model or key access denied.',429:'Free-plan rate limit reached. Try again later or use a shorter question.',400:'Provider rejected the request. Try a shorter question or different model.'}.get(exc.code,f'Provider returned HTTP {exc.code}.')
+            except APIStatusError as exc:
+                status=exc.status_code
+                error={401:'Invalid or expired API key.',403:'Model or key access denied.',429:'Free-plan rate limit reached. Try again later or use a shorter question.',400:'Provider rejected the request. Try a shorter question or different model.'}.get(status,f'Provider returned HTTP {status}.')
                 st.error(error)
                 # Expose only known provider codes; never echo response bodies or credentials.
                 try:
-                    raw_error=exc.read(16000)
+                    raw_error=exc.response.text[:16000]
                     detail=json.loads(raw_error).get('error',{})
                     code=detail.get('code','') if isinstance(detail,dict) else ''
                 except (ValueError,TypeError,AttributeError):
@@ -442,12 +442,12 @@ elif page=='AI chat':
                 }
                 if isinstance(code,str) and code in help_by_code:
                     st.caption(code+' — '+help_by_code[code])
-                elif exc.code==403:
+                elif status==403:
                     st.caption('No recognized model-permission code. Test the same model in the Groq Playground to distinguish account restrictions from a hosting/network block.')
-                if exc.code==403:
+                if status==403:
                     st.link_button('Open Groq Playground','https://console.groq.com/playground')
                     st.link_button('Check Groq model permissions','https://console.groq.com/settings/limits')
-            except (URLError,TimeoutError,ValueError,KeyError,IndexError):
+            except (APIConnectionError,TimeoutError,ValueError,KeyError,IndexError):
                 st.error('AI request failed or returned no usable answer. Check the key and network, then try again.')
 
 else:
