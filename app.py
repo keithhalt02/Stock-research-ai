@@ -13,7 +13,7 @@ import pandas as pd
 import yfinance as yf
 
 st.set_page_config(page_title='Market Intelligence', page_icon='🔎', layout='wide')
-VERSION = '2.3'
+VERSION = '2.3.1'
 
 def stamp():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -216,7 +216,7 @@ def trends_csv(upload):
 for key,default in [('watch',[]),('evidence',[]),('research',{}),('feeds',{}),('scenarios',{})]:
     if key not in st.session_state: st.session_state[key]=default
 st.title('Market Intelligence')
-st.caption('v2.3 • Research first, conviction second • Optional free-plan AI chat')
+st.caption('v2.3.1 • Research first, conviction second • Optional free-plan AI chat')
 page=st.radio('Research desk',['Discover','Company','Valuation','Evidence','Watchlist','AI chat','AI review'],horizontal=True,label_visibility='collapsed')
 st.caption('Research tool, not a trading signal. Missing data is not zero. No automatic trades.')
 
@@ -383,8 +383,23 @@ elif page=='AI chat':
     from groq import Groq, APIStatusError, APIConnectionError
     st.header('Chat with your research analyst')
     st.caption('Real AI conversation via Groq. Free-plan limits apply. Not the ChatGPT subscription model. No automated trades.')
-    st.link_button('Get a free-plan Groq API key','https://console.groq.com/keys')
-    api_key=st.text_input('Your Groq API key',type='password',key='groq_chat_key',help='Used only for requests in this session. Never add it to GitHub or paste it into chat. Use only an app you trust.')
+    from streamlit.errors import StreamlitSecretNotFoundError
+    try:
+        configured_key=st.secrets.get('GROQ_API_KEY','')
+        private_confirmed=st.secrets.get('PRIVATE_APP_CONFIRMED',False) is True
+    except (FileNotFoundError,StreamlitSecretNotFoundError):
+        configured_key=''
+        private_confirmed=False
+    saved_key=configured_key.strip() if isinstance(configured_key,str) and private_confirmed else ''
+    if saved_key:
+        api_key=saved_key
+        st.success('Saved Groq connection configured. No key entry needed.')
+        st.caption('Keep this app private: anyone with access can use the saved key allowance. The key is read server-side, never displayed.')
+    else:
+        if configured_key:
+            st.warning('Saved key disabled. Set app sharing to private, then set PRIVATE_APP_CONFIRMED = true in Streamlit Secrets.')
+        st.link_button('Get a free-plan Groq API key','https://console.groq.com/keys')
+        api_key=st.text_input('Your Groq API key',type='password',key='groq_chat_key',help='Used only for requests in this session. Never add it to GitHub or paste it into chat. Use only an app you trust.')
     st.caption('Keep your Groq account on its Free plan to avoid charges. Your chat and selected research are sent to Groq; do not include private or confidential data.')
     model=st.selectbox('Research model',['openai/gpt-oss-120b','openai/gpt-oss-20b'],key='chat_model')
     role=st.selectbox('Analyst mode',['Opportunity investigator','Skeptical analyst','Financial analyst'],key='chat_role')
