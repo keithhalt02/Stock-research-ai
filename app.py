@@ -425,6 +425,28 @@ elif page=='AI chat':
             except HTTPError as exc:
                 error={401:'Invalid or expired API key.',403:'Model or key access denied.',429:'Free-plan rate limit reached. Try again later or use a shorter question.',400:'Provider rejected the request. Try a shorter question or different model.'}.get(exc.code,f'Provider returned HTTP {exc.code}.')
                 st.error(error)
+                # Expose only known provider codes; never echo response bodies or credentials.
+                try:
+                    raw_error=exc.read(16000)
+                    detail=json.loads(raw_error).get('error',{})
+                    code=detail.get('code','') if isinstance(detail,dict) else ''
+                except (ValueError,TypeError,AttributeError):
+                    code=''
+                help_by_code={
+                    'model_permission_blocked_org':'Model blocked by organization settings. Check Groq Settings > Organization > Limits.',
+                    'model_permission_blocked_project':'Model blocked by project settings. Check Groq Settings > Projects > Limits.',
+                    'model_terms_required':'This model requires accepting its terms in the Groq console.',
+                    'model_not_found':'This model is unavailable to the current account.',
+                    'model_decommissioned':'This model has been retired.',
+                    'invalid_api_key':'Create or copy a valid Groq key and try again.'
+                }
+                if isinstance(code,str) and code in help_by_code:
+                    st.caption(code+' — '+help_by_code[code])
+                elif exc.code==403:
+                    st.caption('No recognized model-permission code. Test the same model in the Groq Playground to distinguish account restrictions from a hosting/network block.')
+                if exc.code==403:
+                    st.link_button('Open Groq Playground','https://console.groq.com/playground')
+                    st.link_button('Check Groq model permissions','https://console.groq.com/settings/limits')
             except (URLError,TimeoutError,ValueError,KeyError,IndexError):
                 st.error('AI request failed or returned no usable answer. Check the key and network, then try again.')
 
