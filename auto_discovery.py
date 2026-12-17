@@ -10,6 +10,7 @@ from urllib.request import Request, urlopen
 from social_intelligence import analyze
 from demand_sources import apple_chart, rank_changes, youtube_chart
 from rank_history import compare as compare_history
+from trend_leads import discover as discover_trends
 
 CATEGORIES = {
     'Toys / games': 'toys OR collectibles OR gaming',
@@ -225,6 +226,7 @@ def render(st, rss, news_url, links):
                             result['daily_history'][source]=compare_history(history_path,source,rows,result['retrieved_utc'])
                         except Exception:
                             result['errors'].append({'source':source+' history','error':'Private history storage unavailable or invalid; live results retained.'})
+                result['trend_leads']=discover_trends(result)
                 st.session_state.auto_scan=result
         except ValueError as e:
             st.error(str(e))
@@ -234,6 +236,21 @@ def render(st, rss, news_url, links):
         st.write(f"{len(result['news'])} dated headline leads · {len(result['trends'])} trending topics · {len(result.get('apps',[]))} ranked apps · {len(result['errors'])} failed feeds")
         for error in result['errors']:
             st.warning(error['source']+': '+error['error'])
+        st.subheader('Early trend radar')
+        st.caption('Ranks research candidates by breadth of matching feeds and limited demand clues. Phrase matches may be coincidental; no verified sales, ownership or market awareness. Single-source leads remain available.')
+        leads=result.get('trend_leads',[])
+        if not leads:
+            st.info('No usable topic matches yet; inspect raw feeds below.')
+        for index, lead in enumerate(leads):
+            with st.expander(lead['topic']+' — '+str(lead['source_types'])+' feed types',expanded=index<5):
+                st.caption(lead['status'])
+                if lead['rank_gain_7d'] is not None:
+                    st.write('App chart places gained in 7 days: '+str(lead['rank_gain_7d']))
+                for kind, evidence in lead['evidence'].items():
+                    st.markdown('**'+kind+'**')
+                    for ev in evidence[:5]:
+                        st.write(ev['title'])
+                        st.markdown('[Open evidence]('+ev['url']+')')
         st.subheader('Recent headline leads')
         for i,row in enumerate(result['news'][:25]):
             with st.expander(row['title']):
