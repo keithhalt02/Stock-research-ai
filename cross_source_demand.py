@@ -83,3 +83,48 @@ def attach_cross_source(result, batch=None):
     for items in result.get('research_groups',{}).values():
         for lead in items:
             lead['cross_source_demand']=combine(lead,batch)
+
+
+def social_first_candidate(batch, as_of, groups=None):
+    """Surface the latest social sample even when it has no matching news lead."""
+    if not batch or not phrase(batch.get('subject','')):
+        return None
+    weekly=(batch.get('summary') or {}).get('weekly_purchase_signals') or {}
+    weeks=weekly.get('weeks') or []
+    trend=(weekly.get('purchase') or {}).get('status','Not checked')
+    subject=str(batch['subject']).strip()
+    matched=next((lead for items in (groups or {}).values() for lead in items
+                  if phrase(lead.get('topic',''))==phrase(subject)),None)
+    out=dict(topic=subject,status='Needs validation',social_status=trend,
+             news_match=matched is not None,headline_status=(matched or {}).get('demand_acceleration',{}).get('status','Not checked'),
+             market_timing=(matched or {}).get('market_timing',{}).get('status','Unknown; historical coverage not established'),
+             score=None,weekly=[],limitation='Social-first research candidate only. Missing news does not establish novelty, investor unawareness, product ownership or verified sales. Latest imported sample only; not automated social discovery.')
+    if phrase(batch.get('geography','')) not in {'us','usa','u s','u s a','united states','united states of america'}:
+        out['status']='Needs explicit US geography'
+        return out
+    try:
+        url=urlparse(batch.get('url',''))
+        if url.scheme not in ('http','https') or not url.hostname or url.username or url.password or not str(batch.get('sampling','')).strip():
+            raise ValueError()
+    except (ValueError,TypeError,AttributeError):
+        out['status']='Needs source and sampling documentation'
+        return out
+    try:
+        if len(weeks)!=4 or any(
+            date.fromisoformat(w['end'])!=as_of-timedelta(days=7*(3-i)) or
+            date.fromisoformat(w['start'])!=as_of-timedelta(days=7*(3-i)+6)
+            for i,w in enumerate(weeks)):
+            raise ValueError()
+    except (ValueError,TypeError,KeyError):
+        out['status']='Needs four recent complete weeks'
+        return out
+    out['weekly']=[{k:w.get(k) for k in ('start','end','sample_size','purchase_pct','repeat_pct','intent_pct','negative_pct')} for w in weeks]
+    if not weekly.get('comparable_sampling') or any(w.get('sample_size',0)<30 for w in weeks):
+        out['status']='Insufficient or incomparable samples'
+    elif trend!='Accelerating sample share':
+        out['status']='Social acceleration not established'
+    elif any(w.get('negative_pct') is None for w in weeks) or weeks[-1]['negative_pct']-weeks[-2]['negative_pct']>=2:
+        out['status']='Social acceleration with possible adverse evidence; review'
+    else:
+        out['status']='Social-first candidate; investigate' if not matched else 'Social acceleration candidate; see matched radar lead'
+    return out
