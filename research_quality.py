@@ -1,0 +1,122 @@
+"""V6 research triage. Headline claims and chart changes are not verified sales."""
+import re
+import json
+from trend_leads import discover, phrase, valid_term
+
+NEG = re.compile(r'\b(recall(?:s|ed)?|recalled|sales (?:fall|fell|drop|decline|slump)|demand (?:falls|fell|drops|declines|slumps)|refunds|product returns|discontinued)\b', re.I)
+POS = re.compile(r'\b(sold out|sells out|selling out|out of stock|stockouts?|surging demand|demand (?:surges?|soars?|jumps?|rises?|spikes?)|sales (?:surge[sd]?|soar[sd]?|jump[sed]*|rise[sn]?|spike[sd]?)|record sales|repeat purchases|back in stock|restock(?:s|ed|ing)?)\b', re.I)
+SUPPLY = re.compile(r'\b(shortages?|supply crunch|supply constraints?)\b', re.I)
+NONMARKET = re.compile(r'\b(donation(?:s)?|charity|food bank|toys for tots|blood drive|fundraiser|volunteers?|tickets? to donate)\b', re.I)
+CONTEXT = re.compile(r'\b(election results|beauty pageant|celebrity photos|match score|match highlights|live score|soccer match|football match|delivery driver|political rally)\b', re.I)
+UNCERTAIN = re.compile(r"\b(?:not|never|no longer|no evidence of|denies|false|rumou?r|could|might|may|forecast|expected to|fear of|fears of|risk of)\b", re.I)
+# Only accept a short explicit phrase before a shortage/recall; do not invent brands.
+SUBJECT = re.compile(r"([A-Za-z0-9][A-Za-z0-9&.'-]*(?:\s+[A-Za-z0-9][A-Za-z0-9&.'-]*){0,3})\s+(?:shortages?|recalls?|sold out|sells out|sales surge|demand surges?)\b", re.I)
+STOP = {'a','an','the','of','for','in','on','as','and','after','amid','with','why','how','new','global','us','is','are','has','have','faces','facing','warns','about','over','to'}
+
+def classify(title):
+    if NONMARKET.search(title):
+        return 'non-market context'
+    if UNCERTAIN.search(title):
+        return 'attention / unconfirmed'
+    if NEG.search(title):
+        return 'negative / risk'
+    if POS.search(title):
+        return 'demand clue'
+    if SUPPLY.search(title):
+        return 'supply constraint'
+    if CONTEXT.search(title):
+        return 'non-market context'
+    return 'attention / unconfirmed'
+
+def subject(title):
+    match = SUBJECT.search(title)
+    if not match:
+        return ''
+    parts = match.group(1).split()
+    # Remove introductory language rather than treating it as product identity.
+    cuts = [i for i, word in enumerate(parts) if word.casefold() in STOP]
+    parts = parts[(cuts[-1]+1 if cuts else 0):]
+    label = ' '.join(parts)
+    return label if valid_term(phrase(label)) else ''
+
+def unique_news(rows):
+    kept = []
+    seen_urls = set()
+    seen_words = []
+    for row in rows:
+        url = row.get('url','')
+        title = row.get('title','')
+        words = set(phrase(title).split())
+        if not words or not url.startswith('https://') or url in seen_urls:
+            continue
+        if any(len(words & old) / len(words | old) >= .82 for old in seen_words):
+            continue
+        seen_urls.add(url)
+        seen_words.append(words)
+        kept.append(row)
+    return kept
+
+def triage(scan):
+    news = unique_news(scan.get('news',[]))
+    raw = dict(scan, news=news)
+    leads = discover(raw)
+    by_key = {phrase(lead['topic']):lead for lead in leads}
+    # Recover explicit unquoted subjects missing from the old attention-led radar.
+    for row in news:
+        kind = classify(row.get('title',''))
+        if kind not in ('demand clue','supply constraint','negative / risk'):
+            continue
+        label = subject(row['title'])
+        if not label:
+            continue
+        lead = by_key.setdefault(phrase(label), dict(topic=label,evidence={},rank_gain_7d=None,source_types=1))
+        bucket = lead['evidence'].setdefault('Demand-related headline',[])
+        if not any(e['url']==row['url'] for e in bucket):
+            bucket.append(dict(url=row['url'],title=row['title'],publisher=row.get('publisher','')))
+    groups = {'demand':[], 'supply':[], 'risk':[], 'watch':[]}
+    for lead in by_key.values():
+        rows = unique_news([e for k, ev in lead['evidence'].items()
+                            if 'headline' in k.lower() or 'news' in k.lower() for e in ev])
+        kinds = {classify(row['title']) for row in rows}
+        gain = lead.get('rank_gain_7d')
+        if 'negative / risk' in kinds:
+            group, status = 'risk', 'Negative or mixed headline evidence; investigate separately.'
+        elif 'demand clue' in kinds:
+            group, status = 'demand', 'Reported commercial-demand clue; verify sales and event date.'
+        elif 'supply constraint' in kinds:
+            group, status = 'supply', 'Reported supply constraint; cause and beneficiaries unverified.'
+        else:
+            group = 'watch'
+            status = ('App rank improvement; adoption clue only.' if isinstance(gain,int) and gain>=5
+                      else 'Attention only; no supported demand acceleration.')
+        # Rank by distinct evidence types and explicit clues, not popularity or headline count.
+        lead.update(group=group,status=status,
+                    priority=(4 if group=='demand' else 2 if group=='supply' else 0)
+                    + min(lead.get('source_types',1),3)
+                    + (2 if isinstance(gain,int) and gain>=5 else 0))
+        groups[group].append(lead)
+    for items in groups.values():
+        items.sort(key=lambda lead:(-lead['priority'],lead['topic'].casefold()))
+    # All original feed rows remain accessible, including unmatched and non-market items.
+    headlines = {kind:[] for kind in ('demand clue','supply constraint','negative / risk','attention / unconfirmed','non-market context')}
+    for row in news:
+        headlines[classify(row['title'])].append(row)
+    return groups, headlines
+
+def report(result):
+    """Personal scan summary only. Exclude secrets, raw comments and optional API payloads."""
+    groups = {}
+    for name, leads in result.get('research_groups',{}).items():
+        groups[name] = []
+        for lead in leads:
+            evidence = {k:[{f:e.get(f,'') for f in ('title','url','publisher')} for e in rows]
+                        for k, rows in lead.get('evidence',{}).items()
+                        if k in ('Demand-related headline','Other news','Search attention')}
+            groups[name].append(dict(topic=lead['topic'],status=lead['status'],
+                 rank_gain_7d=lead.get('rank_gain_7d'),evidence=evidence,
+                 stock_candidates=lead.get('stock_candidates',[]),
+                 ownership_search=lead.get('ownership_search','not requested')))
+    return json.dumps(dict(version='V6 research triage',retrieved_utc=result.get('retrieved_utc'),
+        limitations='Personal research only. Headline claims and ranks are not verified sales; company matches and financial exposure are unverified. Market awareness not assessed. Commercial redistribution rights not established.',
+        groups=groups,headline_counts={k:len(v) for k,v in result.get('research_headlines',{}).items()},
+        errors=result.get('errors',[])),ensure_ascii=False,indent=2,default=str)
