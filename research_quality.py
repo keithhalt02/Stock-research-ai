@@ -133,6 +133,81 @@ def triage(scan):
         headlines[classify(row['title'])].append(row)
     return groups, headlines
 
+
+# Historical headlines are evidence of public reporting, not proof of market pricing.
+INVESTOR_CONTEXT = re.compile(r'\b(?:earnings|quarterly results|investor day|investor presentation|analyst[s]?|company guidance|financial results|revenue growth|comparable sales)\b', re.I)
+
+def timing_assessment(lead, rows, now, company_names=(), failed=False):
+    """Separate discovery, publication and investor coverage; never infer an unseen event."""
+    def day(value):
+        try:
+            dt = datetime.fromisoformat(str(value).replace('Z','+00:00'))
+            return dt.astimezone(timezone.utc) if dt.tzinfo else None
+        except (ValueError, TypeError):
+            return None
+    def matches(text, term):
+        # Match whole words; tolerate a simple plural on the final word.
+        tokens = re.findall(r'[a-z0-9]+', str(term).lower())
+        if not tokens:
+            return False
+        last = tokens[-1]
+        stem = last[:-1] if len(last)>3 and last.endswith('s') else last
+        return bool(re.search(r'\b'+r'\W+'.join([re.escape(t) for t in tokens[:-1]]+[re.escape(stem)+'s?'])+r'\b', text.lower()))
+    names = [re.sub(r'(?:[,\s]+(?:incorporated|inc|corporation|corp|limited|ltd|plc)\.?)+
+    """Personal scan summary only. Exclude secrets, raw comments and optional API payloads."""
+    groups = {}
+    for name, leads in result.get('research_groups',{}).items():
+        groups[name] = []
+        for lead in leads:
+            evidence = {k:[{f:e.get(f,'') for f in ('title','url','publisher')} for e in rows]
+                        for k, rows in lead.get('evidence',{}).items()
+                        if k in ('Demand-related headline','Other news','Search attention','App ranking')}
+            groups[name].append(dict(topic=lead['topic'],status=lead['status'],
+                 rank_gain_7d=lead.get('rank_gain_7d'),evidence=evidence,market_awareness=lead.get('market_awareness','Market awareness not assessed.'),first_observed_headline_utc=lead.get('first_observed_headline_utc'),
+                 market_timing=lead.get('market_timing',{'status':'Not checked; timing unknown'}),
+                 stock_candidates=lead.get('stock_candidates',[]),
+                 ownership_search=lead.get('ownership_search','not requested')))
+    return json.dumps(dict(version='V6.1 research triage',retrieved_utc=result.get('retrieved_utc'),
+        limitations='Personal research only. Headline claims and ranks are not verified sales; company matches and financial exposure are unverified. Earliest observed headline is not first disclosure or price reaction. Market pricing and actual demand acceleration remain unverified. Commercial redistribution rights not established.',
+        groups=groups,headline_counts={k:len(v) for k,v in result.get('research_headlines',{}).items()},
+        headlines={k:[{f:row.get(f,'') for f in ('title','url','publisher','published_utc')} for row in rows] for k,rows in result.get('research_headlines',{}).items()},
+        errors=result.get('errors',[])),ensure_ascii=False,indent=2,default=str)
+, '', str(n), flags=re.I).strip() for n in company_names]
+    names = [n for n in names if len(n)>2]
+    observed = day(lead.get('first_observed_headline_utc'))
+    cutoff = day(now)
+    evidence = []
+    seen=set()
+    for row in rows:
+        dt = day(row.get('published_utc'))
+        title = clean_title(row.get('title',''),row.get('publisher',''))
+        url = row.get('url','')
+        if not dt or not cutoff or not 0 <= (cutoff-dt).total_seconds() <= 366*86400 or not url.startswith('https://') or url in seen or not matches(title,lead['topic']):
+            continue
+        seen.add(url)
+        investor = bool(INVESTOR_CONTEXT.search(title) and any(matches(title,n) for n in names))
+        commercial = classify(title) in ('demand clue','supply constraint')
+        evidence.append((dt,dict(title=title,url=url,published_utc=dt.isoformat(),investor_coverage=investor,commercial_clue=commercial)))
+    evidence.sort(key=lambda x:x[0])
+    investor = next((x for x in evidence if x[1]['investor_coverage']),None)
+    commercial = next((x for x in evidence if x[1]['commercial_clue']),None)
+    if investor:
+        status='Investor coverage found'
+    elif commercial and observed and (observed-commercial[0]).days >= 30:
+        status='Previously reported demand; investor awareness unknown'
+    elif failed:
+        status='Historical search incomplete; timing unknown'
+    else:
+        status='No investor coverage found in bounded search; timing unverified'
+    return dict(status=status,scan_utc=now,earliest_public_report_utc=evidence[0][0].isoformat() if evidence else None,
+                earliest_commercial_report_utc=commercial[0].isoformat() if commercial else None,
+                earliest_investor_coverage_utc=investor[0].isoformat() if investor else None,
+                investor_coverage_age_days=(cutoff.date()-investor[0].date()).days if investor and cutoff else None,
+                search_incomplete=bool(failed), evidence=[x[1] for x in evidence[:5]]+
+                ([investor[1]] if investor and investor not in evidence[:5] else []),
+                limitation='Headline-level public coverage only; not first disclosure, verified sales, acceleration or proof of pricing. Search coverage is incomplete by nature.')
+
+
 def report(result):
     """Personal scan summary only. Exclude secrets, raw comments and optional API payloads."""
     groups = {}
