@@ -3,7 +3,8 @@ from datetime import date
 from math import isfinite
 
 FLOW_TAGS = {
-    'Revenue': ('RevenueFromContractWithCustomerExcludingAssessedTax','Revenues','SalesRevenueNet'),
+    'Revenue': ('Revenues','RevenueFromContractWithCustomerExcludingAssessedTax','SalesRevenueNet'),
+    'Net sales of goods (separate reported measure)': ('SalesRevenueGoodsNet',),
     'Operating income': ('OperatingIncomeLoss',),
     'Consolidated net income': ('ProfitLoss',),
     'Net income attributable to parent': ('NetIncomeLoss',),
@@ -13,6 +14,7 @@ FLOW_TAGS = {
 }
 POINT_TAGS = {
     'Cash and equivalents': ('CashAndCashEquivalentsAtCarryingValue',),
+    'Cash including restricted cash (separate measure)': ('CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents',),
     'Total assets': ('Assets',),
     'Total liabilities': ('Liabilities',),
     'Long-term debt, current': ('LongTermDebtCurrent',),
@@ -106,6 +108,11 @@ def period_facts(gaap,cik,end,accessions,kind):
         if not choices: continue
         now,prior=choices[0]  # explicit tag precedence; do not switch definitions for growth
         out.append({'metric':metric,**now,'prior_year':prior} if prior else {'metric':metric,**now})
+        if metric=='Revenue':
+            for alternate,alternate_prior in choices[1:]:
+                if alternate['USD']!=now['USD']:
+                    label='Alternative revenue measure (see XBRL tag)'
+                    out.append({'metric':label,**alternate,'prior_year':alternate_prior} if alternate_prior else {'metric':label,**alternate})
     return out
 
 def calculate(rows):
