@@ -200,6 +200,8 @@ def report(result):
                         if k in ('Demand-related headline','Other news','Search attention','App ranking')}
             groups[name].append(dict(topic=lead['topic'],status=lead['status'],
                  rank_gain_7d=lead.get('rank_gain_7d'),evidence=evidence,market_awareness=lead.get('market_awareness','Market awareness not assessed.'),first_observed_headline_utc=lead.get('first_observed_headline_utc'),
+                 market_timing=lead.get('market_timing',{'status':'Not checked; timing unknown'}),
+                 demand_acceleration=lead.get('demand_acceleration',{'status':'Not checked; acceleration unknown'}),
                  stock_candidates=lead.get('stock_candidates',[]),
                  ownership_search=lead.get('ownership_search','not requested')))
     return json.dumps(dict(version='V6.1 research triage',retrieved_utc=result.get('retrieved_utc'),
