@@ -14,9 +14,10 @@ import pandas as pd
 import yfinance as yf
 from financial_truth import financial_periods
 from audit_guard import validate_review
+from social_intelligence import render as render_social
 
 st.set_page_config(page_title='Market Intelligence', page_icon='🔎', layout='wide')
-VERSION = '3.1.2'
+VERSION = '4.0.0-preview'
 
 def sec_contact_input(page_key):
     """Use private server secrets first; otherwise retain contact only in this session."""
@@ -396,8 +397,8 @@ def trends_csv(upload):
 for key,default in [('watch',[]),('evidence',[]),('research',{}),('feeds',{}),('scenarios',{})]:
     if key not in st.session_state: st.session_state[key]=default
 st.title('Market Intelligence')
-st.caption('v3.1.2 • Financial Truth Engine + opportunity discovery • Optional free-plan AI chat')
-page=st.radio('Research desk',['Discover','Company','Valuation','Evidence','Watchlist','AI chat','AI review'],horizontal=True,label_visibility='collapsed')
+st.caption(f'v{VERSION} • Financial Truth Engine + Social Intelligence • Optional free-plan AI chat')
+page=st.radio('Research desk',['Discover','Company','Valuation','Evidence','Social','Watchlist','AI chat','AI review'],horizontal=True,label_visibility='collapsed')
 st.caption('Research tool, not a trading signal. Missing data is not zero. No automatic trades.')
 
 if page=='Discover':
@@ -532,6 +533,9 @@ elif page=='Evidence':
         with st.expander(f"{item['ticker'] or 'Unmapped'} · {item['subject']}"):
             st.json(item)
             if st.button('Remove',key=f'del-e-{idx}'): st.session_state.evidence.pop(idx); st.rerun()
+
+elif page=='Social':
+    render_social(st, ticker_ok, safe_url, stamp)
 
 elif page=='Watchlist':
     st.header('Research watchlist')
