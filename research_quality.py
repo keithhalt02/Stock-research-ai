@@ -4,8 +4,8 @@ import json
 from trend_leads import discover, phrase, valid_term
 
 NEG = re.compile(r'\b(recall(?:s|ed)?|recalled|sales (?:fall|fell|drop|decline|slump)|demand (?:falls|fell|drops|declines|slumps)|refunds|product returns|discontinued)\b', re.I)
-POS = re.compile(r'\b(sold out|sells out|selling out|out of stock|stockouts?|surging demand|demand (?:surges?|soars?|jumps?|rises?|spikes?)|sales (?:surge[sd]?|soar[sd]?|jump[sed]*|rise[sn]?|spike[sd]?)|record sales|repeat purchases|back in stock|restock(?:s|ed|ing)?)\b', re.I)
-SUPPLY = re.compile(r'\b(shortages?|supply crunch|supply constraints?)\b', re.I)
+POS = re.compile(r'\b(sold out|sells out|selling out|out of stock|stockouts?|surging demand|demand (?:surges?|soars?|jumps?|rises?|spikes?)|sales (?:surge[sd]?|soar[sd]?|jump[sed]*|rise[sn]?|spike[sd]?)|record sales|repeat purchases)\b', re.I)
+SUPPLY = re.compile(r'\b(shortages?|supply crunch|supply constraints?|back in stock|restock(?:s|ed|ing)?)\b', re.I)
 NONMARKET = re.compile(r'\b(donation(?:s)?|charity|food bank|toys for tots|blood drive|fundraiser|volunteers?|tickets? to donate)\b', re.I)
 CONTEXT = re.compile(r'\b(election results|beauty pageant|celebrity photos|match score|match highlights|live score|soccer match|football match|delivery driver|political rally)\b', re.I)
 UNCERTAIN = re.compile(r"\b(?:not|never|no longer|no evidence of|denies|false|rumou?r|could|might|may|forecast|expected to|fear of|fears of|risk of)\b", re.I)
@@ -59,7 +59,7 @@ def unique_news(rows):
 def triage(scan):
     news = unique_news(scan.get('news',[]))
     raw = dict(scan, news=news)
-    leads = discover(raw)
+    leads = discover(raw, limit=None)
     by_key = {phrase(lead['topic']):lead for lead in leads}
     # Recover explicit unquoted subjects missing from the old attention-led radar.
     for row in news:
@@ -78,6 +78,8 @@ def triage(scan):
         rows = unique_news([e for k, ev in lead['evidence'].items()
                             if 'headline' in k.lower() or 'news' in k.lower() for e in ev])
         kinds = {classify(row['title']) for row in rows}
+        source_types = len({'News' if 'news' in k.lower() or 'headline' in k.lower() else k for k,v in lead['evidence'].items() if v})
+        lead['source_types'] = source_types
         gain = lead.get('rank_gain_7d')
         if 'negative / risk' in kinds:
             group, status = 'risk', 'Negative or mixed headline evidence; investigate separately.'
@@ -119,4 +121,5 @@ def report(result):
     return json.dumps(dict(version='V6 research triage',retrieved_utc=result.get('retrieved_utc'),
         limitations='Personal research only. Headline claims and ranks are not verified sales; company matches and financial exposure are unverified. Market awareness not assessed. Commercial redistribution rights not established.',
         groups=groups,headline_counts={k:len(v) for k,v in result.get('research_headlines',{}).items()},
+        headlines={k:[{f:row.get(f,'') for f in ('title','url','publisher','published_utc')} for row in rows] for k,rows in result.get('research_headlines',{}).items()},
         errors=result.get('errors',[])),ensure_ascii=False,indent=2,default=str)
