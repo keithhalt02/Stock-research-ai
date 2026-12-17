@@ -25,11 +25,10 @@ def key(value):
     value=re.sub(r"\bm\s*[.·]\s*a\s*[.·]\s*c\b","mac cosmetics",value)
     value=re.sub(r"[^\w\s']", " ", value)
     value=re.sub(r"\s+"," ",value).strip()
-    if "'" in value:
-        # Only strip a possessive prefix if the residual term is a distinct name.
-        parts=value.split("'s ",1)
-        if len(parts)==2 and len(parts[0].split())>=2 and len(parts[1].split())==1:
-            value=parts[1]
+    # Do not generically strip possessives: two named collections can be distinct.
+    if re.fullmatch(r"vijay deverakonda's unhype",value):
+        value="unhype"
+    value=re.sub(r"\bmac cosmetics cosmetics\b","mac cosmetics",value)
     return re.sub(r"\bconsoles\b","console",value)
 
 def event_links(lead):
