@@ -14,7 +14,7 @@ import yfinance as yf
 from financial_truth import financial_periods
 
 st.set_page_config(page_title='Market Intelligence', page_icon='🔎', layout='wide')
-VERSION = '3.0.1'
+VERSION = '3.0.2'
 
 def stamp():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -369,7 +369,7 @@ def trends_csv(upload):
 for key,default in [('watch',[]),('evidence',[]),('research',{}),('feeds',{}),('scenarios',{})]:
     if key not in st.session_state: st.session_state[key]=default
 st.title('Market Intelligence')
-st.caption('v3.0.1 • Financial Truth Engine, conviction second • Optional free-plan AI chat')
+st.caption('v3.0.2 • Financial Truth Engine, conviction second • Optional free-plan AI chat')
 page=st.radio('Research desk',['Discover','Company','Valuation','Evidence','Watchlist','AI chat','AI review'],horizontal=True,label_visibility='collapsed')
 st.caption('Research tool, not a trading signal. Missing data is not zero. No automatic trades.')
 
@@ -565,6 +565,38 @@ elif page=='AI chat':
         st.caption('Browser search sends research queries to Groq and its search provider. Public sources only. Results and source links may be incomplete.')
         st.link_button('Check Groq plan and limits','https://console.groq.com/settings/limits')
     compute=st.checkbox('Use AI calculation tool (optional provider allowance)',value=False,key='chat_compute',help='Confirm Groq tool pricing and free-plan limits before enabling.')
+    def provider_error_code(exc):
+        try:
+            detail=exc.response.json().get('error',{})
+            code=detail.get('code') if isinstance(detail,dict) else None
+            if isinstance(code,str) and re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_]{0,63}',code):
+                return code
+        except (ValueError,TypeError,AttributeError):
+            pass
+        return 'No structured error code returned'
+
+    with st.expander('Test browser connection (optional)'):
+        st.caption('One small browser request using the selected model, no financial context or chat history. Confirm tool allowance first. No automatic retry.')
+        if st.button('Test live browser search',key='browser_probe',disabled=not bool(api_key.strip())):
+            try:
+                with st.spinner('Testing browser search…'):
+                    with Groq(api_key=api_key.strip(),timeout=45.0,max_retries=0) as client:
+                        probe=client.chat.completions.create(model=model,
+                            messages=[{'role':'user','content':'Use browser search to find the SEC EDGAR website. Return only its URL.'}],
+                            max_completion_tokens=2048,reasoning_effort='low',
+                            tool_choice='required',tools=[{'type':'browser_search'}]).model_dump()
+                msg=probe['choices'][0]['message']
+                n=len(msg.get('executed_tools') or [])
+                sources=source_metadata(msg)
+                if n or sources:
+                    st.success('Browser test returned tool evidence.')
+                    for item in sources: st.write(item['url'])
+                else:
+                    st.warning('Request accepted, but no structured browser execution evidence was returned.')
+            except APIStatusError as exc:
+                st.error('Browser test failed: HTTP '+str(exc.status_code)+' · '+provider_error_code(exc))
+            except (APIConnectionError,TimeoutError,ValueError,KeyError,IndexError):
+                st.error('Browser test failed: connection or response error.')
     audit=st.checkbox('Second-pass skeptical review (one extra AI request)',value=False,key='chat_audit',help='Uses additional quota. Reviews the draft; it is not independent source verification.')
     with st.expander('Local revenue impact calculator (no API calls)'):
         total=st.number_input('Addressable spending (USD millions)',min_value=0.0,value=1000000.0,key='impact_total')
@@ -668,6 +700,8 @@ elif page=='AI chat':
                                 st.session_state.ai_messages=messages
                             st.rerun()
             if msg.get('browser_requested'):
+                if not msg.get('tool_count') and not msg.get('provider_sources'):
+                    st.warning('Browser search was requested, but no structured tool evidence was returned. Treat live web claims as unverified.')
                 st.caption('Provider returned '+str(msg.get('tool_count',0))+' tool records; this does not verify individual claims.')
                 if msg.get('provider_sources'):
                     with st.expander('Provider-returned source links'):
@@ -765,7 +799,7 @@ elif page=='AI chat':
         tools_enabled=[]
         if browser_search: tools_enabled.append({'type':'browser_search'})
         if compute: tools_enabled.append({'type':'code_interpreter'})
-        if tools_enabled: payload.update({'tools':tools_enabled,'tool_choice':'required','reasoning_effort':'low','max_completion_tokens':3000})
+        if tools_enabled: payload.update({'tools':tools_enabled,'tool_choice':'auto','reasoning_effort':'low','max_completion_tokens':3000})
         if compute: request_messages[0]['content']+=' Use code execution for material numerical calculations.'
         with st.chat_message('user'): st.markdown(prompt)
         with st.chat_message('assistant'):
@@ -795,7 +829,8 @@ elif page=='AI chat':
                 error={401:'Invalid or expired API key.',403:'Model or key access denied.',429:'Free-plan rate limit reached. Try again later or use a shorter question.',400:'Provider rejected the request. Try a shorter question or different model.'}.get(status,f'Provider returned HTTP {status}.')
                 st.error(error)
                 if browser_search:
-                    st.info('Live web research may be unavailable on your plan or model. Disable it to use normal chat and free news headlines. No automatic retry was made.')
+                    st.info('Browser request failed; this alone does not establish a plan restriction. Run the separate browser connection test, or disable browser search and enable automatic public news lookup. No automatic retry was made.')
+                st.caption('Provider diagnostic: HTTP '+str(status)+' · '+provider_error_code(exc))
                 # Expose only known provider codes; never echo response bodies or credentials.
                 try:
                     raw_error=exc.response.text[:16000]
