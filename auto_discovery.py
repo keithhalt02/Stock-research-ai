@@ -10,7 +10,7 @@ from urllib.request import Request, urlopen
 from social_intelligence import analyze
 from demand_sources import apple_chart, rank_changes, youtube_chart
 from rank_history import compare as compare_history
-from trend_leads import discover as discover_trends
+from research_quality import triage, report
 from stock_candidates import directory as parse_issuers, candidates as stock_candidates
 from materiality import annual_baseline, default_scenarios, required_exposure
 
@@ -266,7 +266,9 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
                             result['daily_history'][source]=compare_history(history_path,source,rows,result['retrieved_utc'])
                         except Exception:
                             result['errors'].append({'source':source+' history','error':'Private history storage unavailable or invalid; live results retained.'})
-                result['trend_leads']=discover_trends(result)
+                result['research_groups'],result['research_headlines']=triage(result)
+                groups=result['research_groups']
+                result['trend_leads']=(groups['demand']+groups['supply']+groups['risk'])[:20]
                 if load_directory is not None:
                     try:
                         identify_stocks(result,rss,news_url,load_directory)
@@ -283,20 +285,26 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
         st.write(f"{len(result['news'])} dated headline leads · {len(result['trends'])} trending topics · {len(result.get('apps',[]))} ranked apps · {len(result['errors'])} failed feeds")
         for error in result['errors']:
             st.warning(error['source']+': '+error['error'])
-        st.subheader('Early trend radar')
-        st.caption('Ranks research candidates by breadth of matching feeds and limited demand clues. Phrase matches may be coincidental; no verified sales, ownership or market awareness. Single-source leads remain available.')
+        st.subheader('V6 research radar')
+        st.caption('Prioritizes reported demand clues and supply constraints, not popularity. Headline claims are unverified; market awareness is not assessed.')
+        groups=result.get('research_groups',{})
+        st.download_button('Download entire research summary',report(result),file_name='research_v6.json',mime='application/json',key='v6_report')
+        st.caption('Personal research summary with source links, issuer candidates and available financial scenarios. Excludes raw optional API data and social replies.')
+        st.write(f"{len(groups.get('demand',[]))} demand clues · {len(groups.get('supply',[]))} supply constraints · {len(groups.get('risk',[]))} risks · {len(groups.get('watch',[]))} attention-only leads")
+        sections={'Demand clues':'demand','Supply constraints':'supply','Negative / mixed signals':'risk','Attention-only watchlist':'watch'}
+        section=st.selectbox('Research category',list(sections),key='v6_category')
         if not result.get('stock_directory_checked'):
             st.caption('Stock identification requires a valid SEC contact and successful directory retrieval.')
-        leads=result.get('trend_leads',[])
+        leads=groups.get(sections[section],[])
         if not leads:
-            st.info('No usable topic matches yet; inspect raw feeds below.')
+            st.info('No usable leads in this category; inspect categorized headlines below.')
         for index, lead in enumerate(leads):
-            with st.expander(lead['topic']+' — '+str(lead['source_types'])+' feed types',expanded=index<5):
+            with st.expander(lead['topic']+' — '+str(lead['source_types'])+' feed types',expanded=index==0 and section!='Attention-only watchlist'):
                 st.caption(lead['status'])
                 if lead['rank_gain_7d'] is not None:
                     st.write('App chart places gained in 7 days: '+str(lead['rank_gain_7d']))
-                if result.get('stock_directory_checked'):
-                    st.write('Potential US-listed beneficiaries — ownership not verified')
+                if 'stock_candidates' in lead:
+                    st.write('Potential related US-listed issuers — ownership and direction of impact not verified')
                     if not lead.get('stock_candidates'):
                         st.caption('No supported issuer match; keep the research lead.')
                     for company in lead.get('stock_candidates',[]):
@@ -327,13 +335,19 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
                     for ev in evidence[:5]:
                         st.write(ev['title'])
                         st.markdown('[Open evidence]('+ev['url']+')')
-        st.subheader('Recent headline leads')
-        for i,row in enumerate(result['news'][:25]):
-            with st.expander(row['title']):
-                st.caption(row['publisher']+' · '+row['published_utc']+' · '+', '.join(row['categories']))
-                st.write('Headline keywords: '+(', '.join(row['headline_keywords']) or 'None'))
-                st.link_button('Read source',row['url'])
-                st.caption('Check event date, independent corroboration, actual sales, company ownership and financial exposure. No ticker inferred.')
+        st.subheader('Categorized headline evidence')
+        headline_groups=result.get('research_headlines',{})
+        if headline_groups:
+            headline_kind=st.selectbox('Headline category',list(headline_groups),key='v6_headline_kind')
+            for row in headline_groups[headline_kind]:
+                with st.expander(row['title']):
+                    st.caption(row['publisher']+' · '+row['published_utc']+' · '+', '.join(row['categories']))
+                    st.link_button('Read source',row['url'])
+                    st.caption('Check event date, independent corroboration, actual sales, company ownership and financial exposure. No ticker inferred.')
+        with st.expander('All original headlines (including duplicates)'):
+            for row in result['news']:
+                st.write(row['title'])
+                st.link_button('Open original headline',row['url'])
         with st.expander('US trending topics (not necessarily consumer products)'):
             for row in result['trends']:
                 st.write(row['title'])
