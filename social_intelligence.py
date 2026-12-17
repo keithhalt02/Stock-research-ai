@@ -65,7 +65,74 @@ def parse_csv(raw):
         rows.append({'text': row.get(text_key) or '', 'date': (row.get(date_key) or '') if date_key else ''})
     return rows
 
-def analyze(rows, as_of):
+
+def weekly_purchase_signals(unique_rows, as_of, comparable_sampling=False):
+    """Four equal dated windows; sample shares, not sales or unique buyers."""
+    weeks=[]
+    for i in (3,2,1,0):
+        end=as_of-timedelta(days=7*i)
+        start=end-timedelta(days=6)
+        selected=[row for row in unique_rows if row['date'] is not None and start<=row['date']<=end]
+        n=len(selected)
+        purchase=repeat=intent=negative=shortage=0
+        for row in selected:
+            labels=set(classify(row['text']))
+            mixed=bool(labels & {'Negative / return','Ambiguous / needs review'})
+            # A repeat purchase and a first purchase can overlap: count one text once.
+            if not mixed:
+                purchase+=bool(labels & {'Reported purchase','Reported repeat purchase'})
+                repeat+='Reported repeat purchase' in labels
+                shortage+='Reported shortage' in labels
+            # A direct shopping question is an intent clue, not a completed purchase.
+            clean=normalize(row['text']).replace('’',"'")
+            shopping_question=(re.match(r'^where (?:can|do) i (?:buy|get)\b',clean)
+                               and not AMBIGUOUS.search(clean.replace('?','')) and not CONTRAST.search(clean))
+            intent+=bool('Purchase intent' in labels and (not mixed or shopping_question and 'Negative / return' not in labels))
+            negative+='Negative / return' in labels
+        def pct(x):
+            return round(100*x/n,2) if n else None
+        weeks.append(dict(start=start.isoformat(),end=end.isoformat(),sample_size=n,
+                          purchase_count=purchase,purchase_pct=pct(purchase),
+                          repeat_count=repeat,repeat_pct=pct(repeat),
+                          intent_count=intent,intent_pct=pct(intent),
+                          shortage_count=shortage,shortage_pct=pct(shortage),
+                          negative_count=negative,negative_pct=pct(negative)))
+    def pattern(metric):
+        values=[w[metric+'_pct'] for w in weeks]
+        if any(w['sample_size']<30 for w in weeks):
+            return dict(status='Insufficient dated sample',changes_pp=[])
+        if not comparable_sampling:
+            return dict(status='Sampling comparability unconfirmed',changes_pp=[])
+        changes=[round(b-a,2) for a,b in zip(values,values[1:])]
+        if all(d>=2 for d in changes) and all(b-a>=1 for a,b in zip(changes,changes[1:])):
+            status='Accelerating sample share'
+        elif changes[-1]<=-2:
+            status='Declining sample share'
+        elif changes[-1]>=2 and changes[-1]<=changes[-2]-1:
+            status='Growing but slowing sample share'
+        elif changes[-1]>=2:
+            status='Growing sample share; acceleration not established'
+        else:
+            status='Flat or mixed sample share'
+        return dict(status=status,changes_pp=changes)
+    return dict(weeks=weeks,comparable_sampling=bool(comparable_sampling),
+                purchase=pattern('purchase'),repeat=pattern('repeat'),intent=pattern('intent'),
+                limitation='Exploratory rule-based sample shares, not sales. Four complete seven-day periods, at least 30 deduplicated dated texts per week, and user-confirmed comparable sampling required for trend labels. Acceleration requires three gains of at least 2 percentage points, each at least 1 point larger than the previous gain. These are initial heuristic thresholds, not statistical significance. One comment is not one buyer; bots, ads, seasonality, selection and source mix may bias results.')
+
+def render_weekly_signals(st, result):
+    weekly=result.get('weekly_purchase_signals')
+    if not weekly:
+        return
+    st.subheader('Four-week social demand signals')
+    for label,key in [('Reported purchase or repeat purchase','purchase'),('Reported repeat purchase','repeat'),('Purchase intent','intent')]:
+        st.write(label+': '+weekly[key]['status'])
+        if weekly[key]['changes_pp']:
+            st.caption('Weekly share changes: '+', '.join(f'{x:+.2f} pp' for x in weekly[key]['changes_pp']))
+    st.dataframe(weekly['weeks'],hide_index=True)
+    st.caption(weekly['limitation'])
+
+
+def analyze(rows, as_of, comparable_sampling=False):
     if len(rows) > MAX_ROWS:
         raise ValueError('Maximum 5,000 rows.')
     if not isinstance(as_of, date):
@@ -119,6 +186,7 @@ def analyze(rows, as_of):
             'prior_start': prior_start.isoformat(), 'prior_end': (recent_start-timedelta(days=1)).isoformat(),
             'sample_sizes': {k: len(v) for k,v in groups.items()},
             'all_counts': counts(all_labels), 'comparison': comparisons,
+            'weekly_purchase_signals': weekly_purchase_signals(list(unique.values()), as_of, comparable_sampling),
             'limitations': 'Unverified English-language keyword matches; labels overlap; exact normalized text deduplication across windows retains earliest known date. Not unique people, sales, representative demand, verified dates or ownership. Unknown dates excluded from time comparison. Sampling, ads, bots, sarcasm and source mix can distort results. Percentage changes describe this sample only.'}
 
 def render(st, ticker_ok, safe_url, stamp):
@@ -135,6 +203,7 @@ def render(st, ticker_ok, safe_url, stamp):
         method = st.text_area('Sampling method / source mix (required to save)', max_chars=1000,
                               placeholder='How were comments selected? Which posts? Same method both weeks?')
         as_of = st.date_input('Last complete date of sample', value=date.today()-timedelta(days=1))
+        comparable = st.checkbox('I used comparable source selection, geography and sampling methods for all four complete weeks.',value=False)
         if mode == 'Paste comments':
             pasted = st.text_area('One comment per line (undated)', max_chars=100000)
             upload = None
@@ -151,7 +220,9 @@ def render(st, ticker_ok, safe_url, stamp):
             rows = parse_csv(upload.getvalue()) if upload else [{'text': x, 'date': ''} for x in pasted.splitlines()]
             if not rows:
                 raise ValueError('Enter comments or upload a CSV.')
-            result = analyze(rows, as_of)
+            if as_of >= date.today():
+                raise ValueError('Choose a completed sample date before today.')
+            result = analyze(rows, as_of, comparable_sampling=comparable)
             if not result['unique_texts']:
                 raise ValueError('No usable comments.')
             st.session_state.social_result = {'ticker': ticker, 'subject': subject.strip(),
@@ -178,6 +249,7 @@ def render(st, ticker_ok, safe_url, stamp):
         if min(r['sample_sizes']['recent'], r['sample_sizes']['prior']) < 30:
             st.warning('Small samples: changes are especially unstable (fewer than 30 unique texts in at least one window).')
         st.dataframe(r['comparison'], hide_index=True)
+    render_weekly_signals(st, r)
     st.warning(r['limitations'])
     st.download_button('Download aggregate research summary', json.dumps(batch, indent=2),
                        file_name='social_summary.json', mime='application/json')
