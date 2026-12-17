@@ -135,7 +135,7 @@ def triage(scan):
 
 
 # Historical headlines are evidence of public reporting, not proof of market pricing.
-INVESTOR_CONTEXT = re.compile(r'\b(?:earnings|quarterly results|investor day|investor presentation|analyst[s]?|company guidance|financial results|revenue growth|comparable sales)\b', re.I)
+INVESTOR_CONTEXT = re.compile(r'\b(?:earnings|quarterly results|investor day|investor presentation|analyst[s]?|company guidance|financial results|revenue (?:growth|surges?|jumps?|soars?|rises?|climbs?)|comparable sales)\b', re.I)
 
 def timing_assessment(lead, rows, now, company_names=(), failed=False):
     """Separate discovery, publication and investor coverage; never infer an unseen event."""
@@ -182,7 +182,7 @@ def timing_assessment(lead, rows, now, company_names=(), failed=False):
         dt = day(row.get('published_utc'))
         title = clean_title(row.get('title',''),row.get('publisher',''))
         url = row.get('url','')
-        if not dt or not cutoff or not 0 <= (cutoff-dt).total_seconds() <= 366*86400 or not url.startswith('https://') or url in seen or not matches(title,lead['topic']):
+        if not dt or not cutoff or not 0 <= (cutoff-dt).total_seconds() <= 365*86400 or not url.startswith('https://') or url in seen or not matches(title,lead['topic']):
             continue
         seen.add(url)
         investor = bool(INVESTOR_CONTEXT.search(title) and any(matches(title,n) for n in names))
