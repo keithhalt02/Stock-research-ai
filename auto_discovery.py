@@ -10,7 +10,7 @@ from urllib.request import Request, urlopen
 from social_intelligence import analyze
 from demand_sources import apple_chart, rank_changes, youtube_chart
 from rank_history import compare as compare_history
-from research_quality import triage, report
+from research_quality import triage, report, timing_assessment
 from stock_candidates import directory as parse_issuers, candidates as stock_candidates
 from materiality import annual_baseline, default_scenarios, required_exposure
 
@@ -214,6 +214,45 @@ def identify_stocks(result, rss, news_url, load_directory):
         lead['ownership_search']='failed' if failed else ('completed' if i<len(followups) else 'not requested')
     result['stock_directory_checked']=True
 
+
+def attach_market_timing(result, rss, news_url):
+    """Two bounded, credential-free RSS searches per lead, for up to five leads."""
+    now = datetime.fromisoformat(result['retrieved_utc'])
+    leads = result.get('trend_leads',[])[:5]
+    def research(lead):
+        term = re.sub(r'["\r\n]',' ',lead['topic'])[:100].strip()
+        names = [c.get('name','') for c in lead.get('stock_candidates',[])[:3] if c.get('name')]
+        queries = ['"'+term+'" when:365d',
+                   '"'+term+'" (earnings OR analyst OR "quarterly results" OR guidance OR investor) when:365d']
+        rows = list(result.get('news',[]))
+        failed = False
+        for query in queries:
+            try:
+                found,_ = rss(news_url(query))
+                for row in found[:100]:
+                    when = as_date(row.get('date',''))
+                    if when and now-timedelta(days=365)<=when<=now and web_url(row.get('link','')):
+                        rows.append(dict(title=str(row.get('title','')),url=row['link'],
+                                         publisher=str(row.get('source','')),published_utc=when.isoformat()))
+            except Exception:
+                failed = True
+        return timing_assessment(lead, rows, result['retrieved_utc'], names, failed)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        assessments = list(pool.map(research,leads))
+    for lead, assessment in zip(leads,assessments):
+        lead['market_timing'] = assessment
+        lead['market_awareness'] = assessment['status']+'. '+assessment['limitation']
+        if assessment['search_incomplete']:
+            result['errors'].append({'source':'Historical timing: '+lead['topic'],'error':'One or more historical feeds unavailable; no early-signal conclusion.'})
+    # Keep demand/supply/risk separate, but put already public leads behind unverified ones.
+    # Unverified timing is not evidence of novelty and never earns a positive bonus.
+    for items in result.get('research_groups',{}).values():
+        for lead in items:
+            if 'market_timing' not in lead:
+                lead['market_timing']={'status':'Not checked; timing unknown'}
+        items.sort(key=lambda lead:(lead['market_timing']['status']=='Investor coverage found',-lead['priority'],lead['topic'].casefold()))
+
+
 def attach_materiality(result, load_financials):
     """Check at most five unique issuers per scan; preserve all other leads."""
     checked={}
@@ -274,6 +313,7 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
                         identify_stocks(result,rss,news_url,load_directory)
                     except Exception:
                         result['errors'].append({'source':'Stock identification','error':'SEC directory or issuer matching unavailable; no listing inferred.'})
+                attach_market_timing(result,rss,news_url)
                 if load_financials is not None and result.get('stock_directory_checked'):
                     attach_materiality(result,load_financials)
                 st.session_state.auto_scan=result
@@ -304,6 +344,15 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
                 if lead.get('first_observed_headline_utc'):
                     st.caption('Earliest headline in this scan: '+lead['first_observed_headline_utc'])
                 st.caption(lead.get('market_awareness','Market awareness not assessed.'))
+                timing=lead.get('market_timing',{})
+                st.write('Market timing: '+timing.get('status','Not checked; timing unknown'))
+                for label,key in [('Earliest public headline found','earliest_public_report_utc'),('Earliest commercial clue found','earliest_commercial_report_utc'),('Earliest investor-related headline found','earliest_investor_coverage_utc')]:
+                    if timing.get(key):
+                        st.caption(label+': '+timing[key][:10])
+                if timing.get('investor_coverage_age_days') is not None:
+                    st.caption(str(timing['investor_coverage_age_days'])+' days since earliest investor-related headline found')
+                for ev in timing.get('evidence',[]):
+                    st.markdown('[Historical evidence]('+ev['url']+') — '+ev['published_utc'][:10]+' · '+ev['title'])
                 if lead['rank_gain_7d'] is not None:
                     st.write('App chart places gained in 7 days: '+str(lead['rank_gain_7d']))
                 if 'stock_candidates' in lead:
