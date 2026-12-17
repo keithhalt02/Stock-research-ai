@@ -19,7 +19,7 @@ from auto_discovery import render as render_auto
 from demand_sources import render as render_demand_sources
 
 st.set_page_config(page_title='Market Intelligence', page_icon='🔎', layout='wide')
-VERSION = '5.3.0-preview'
+VERSION = '5.4.0-preview'
 
 def sec_contact_input(page_key):
     """Use private server secrets first; otherwise retain contact only in this session."""
@@ -436,7 +436,11 @@ elif page=='Auto scan':
     auto_contact=sec_contact_input('auto')
     auto_agent='Personal Market Intelligence '+auto_contact
     auto_loader=(lambda:sec_exchange_directory(auto_agent)) if re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',auto_contact or '') else None
-    render_auto(st, rss, news_url, links, load_directory=auto_loader)
+    def auto_financials(cik):
+        sub,facts,_=sec_data(cik,auto_agent)
+        return financial_periods(sub,facts,cik)
+    render_auto(st, rss, news_url, links, load_directory=auto_loader,
+                load_financials=auto_financials if auto_loader else None)
     render_demand_sources(st)
 
 elif page=='Company':
