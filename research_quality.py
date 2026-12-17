@@ -207,6 +207,7 @@ def report(result):
                  ownership_search=lead.get('ownership_search','not requested')))
     return json.dumps(dict(version='V6.1 research triage',retrieved_utc=result.get('retrieved_utc'),
         limitations='Personal research only. Headline claims and ranks are not verified sales; company matches and financial exposure are unverified. Earliest observed headline is not first disclosure or price reaction. Market pricing and actual demand acceleration remain unverified. Commercial redistribution rights not established.',
+        social_first_candidate=result.get('social_first_candidate'),
         groups=groups,headline_counts={k:len(v) for k,v in result.get('research_headlines',{}).items()},
         headlines={k:[{f:row.get(f,'') for f in ('title','url','publisher','published_utc')} for row in rows] for k,rows in result.get('research_headlines',{}).items()},
         errors=result.get('errors',[])),ensure_ascii=False,indent=2,default=str)
