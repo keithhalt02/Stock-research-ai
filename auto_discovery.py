@@ -3,11 +3,12 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
 import json
+import os
 import re
 from urllib.parse import urlencode, urlparse, quote_plus
 from urllib.request import Request, urlopen
 from social_intelligence import analyze
-from demand_sources import apple_chart, rank_changes
+from demand_sources import apple_chart, rank_changes, youtube_chart
 
 CATEGORIES = {
     'Toys / games': 'toys OR collectibles OR gaming',
@@ -35,7 +36,36 @@ def web_url(value):
     except (TypeError, ValueError):
         return False
 
-def scan(rss, news_url, categories, now, keyword='', fetch_apps=apple_chart):
+def keepa_chart(key, category, fetch=None):
+    """One explicit US category request, no scraping, no retries."""
+    if not key or not re.fullmatch(r'[1-9][0-9]{0,14}', str(category)):
+        raise ValueError('Keepa requires a key and valid category ID.')
+    url='https://api.keepa.com/bestsellers?'+urlencode({
+        'key':key,'domain':1,'category':str(category),'range':0})
+    if fetch is None:
+        def fetch(url):
+            req=Request(url,headers={'Accept':'application/json','User-Agent':'PersonalMarketIntelligence/5.2'})
+            with urlopen(req,timeout=20) as response:
+                raw=response.read(12_000_001)
+            if len(raw)>12_000_000:
+                raise ValueError('Response too large.')
+            return json.loads(raw)
+    payload=fetch(url)
+    listing=payload.get('bestSellersList') or {}
+    if str(listing.get('categoryId'))!=str(category) or listing.get('domainId')!=1:
+        raise ValueError('No matching US category list returned.')
+    rows=[]; seen=set()
+    for position, asin in enumerate(listing.get('asinList',[])[:50],1):
+        if isinstance(asin,str) and re.fullmatch(r'[A-Z0-9]{10}',asin) and asin not in seen:
+            seen.add(asin)
+            rows.append({'id':asin,'rank':position,'category_id':str(category),
+                         'url':'https://www.amazon.com/dp/'+asin})
+    if not rows:
+        raise ValueError('No usable list entries.')
+    return rows
+
+def scan(rss, news_url, categories, now, keyword='', fetch_apps=apple_chart,
+         fetch_youtube=None, fetch_amazon=None):
     if not categories and not keyword:
         raise ValueError('Select a category or enter a keyword.')
     queries = [(c, '('+CATEGORIES[c]+') ("sold out" OR "viral" OR "surging demand" OR "shortage" OR "recall" OR "demand falls") when:7d') for c in categories]
@@ -50,8 +80,12 @@ def scan(rss, news_url, categories, now, keyword='', fetch_apps=apple_chart):
         except Exception:
             return name, [], 'Feed unavailable; no conclusion can be drawn.'
     apps, app_error = [], None
+    optional_rows, optional_errors = {}, []
     with ThreadPoolExecutor(max_workers=4) as pool:
         app_job = pool.submit(fetch_apps)
+        optional_jobs={name:pool.submit(fn) for name,fn in
+                       [('YouTube US popular videos',fetch_youtube),('Keepa US best sellers',fetch_amazon)]
+                       if fn is not None}
         results = list(pool.map(fetch, jobs))
         try:
             apps = app_job.result()
@@ -59,7 +93,15 @@ def scan(rss, news_url, categories, now, keyword='', fetch_apps=apple_chart):
                 app_error = 'No usable app chart entries; no conclusion can be drawn.'
         except Exception:
             app_error = 'App Store chart unavailable; no conclusion can be drawn.'
-    leads, trends, errors = {}, [], []
+        for name, job in optional_jobs.items():
+            try:
+                rows=job.result()
+                if not rows:
+                    raise ValueError('No usable entries.')
+                optional_rows[name]=rows
+            except Exception:
+                optional_errors.append({'source':name,'error':'Unavailable or quota/key invalid; no conclusion can be drawn.'})
+    leads, trends, errors = {}, [], list(optional_errors)
     if app_error:
         errors.append({'source':'US App Store top free apps','error':app_error})
     for name, rows, error in results:
@@ -86,7 +128,7 @@ def scan(rss, news_url, categories, now, keyword='', fetch_apps=apple_chart):
                           'published_utc':when.isoformat(),'categories':[name],
                           'headline_keywords':matches,'status':'Unverified headline lead'}
     return {'retrieved_utc':now.isoformat(),'news':sorted(leads.values(),key=lambda x:(bool(x['headline_keywords']),x['published_utc']),reverse=True)[:80],
-            'trends':trends[:35],'apps':apps,'errors':errors,'queries':len(jobs)+1}
+            'trends':trends[:35],'apps':apps,'optional_sources':optional_rows,'errors':errors,'queries':len(jobs)+1+len(optional_jobs)}
 
 def public_json(method, params):
     url = BLSKY+method+'?'+urlencode(params)
@@ -135,16 +177,34 @@ def thread_sample(url, fetch=public_json):
         raise ValueError('Public thread unavailable.')
     return reply_rows(thread)
 
+def private_setting(st, name, default=''):
+    """Only server configuration; do not send credentials to AI or logs."""
+    try:
+        return st.secrets.get(name,os.environ.get(name,default))
+    except (FileNotFoundError,KeyError):
+        return os.environ.get(name,default)
+    except Exception:
+        return os.environ.get(name,default)
+
 def render(st, rss, news_url, links):
     st.header('Automatic discovery')
-    st.caption('One-click, on-demand research. No scheduled jobs or paid API required. News headlines, trending searches and app rankings are leads, not evidence of sales.')
+    st.caption('One-click personal research. No scheduled jobs or paid API required. Optional sources use configured credentials only; rankings and attention are leads, not unit sales.')
+    private = str(private_setting(st,'PRIVATE_APP_CONFIRMED',False)).lower()=='true'
+    youtube_key = str(private_setting(st,'YOUTUBE_API_KEY','')).strip() if private else ''
+    keepa_key = str(private_setting(st,'KEEPA_API_KEY','')).strip() if private else ''
+    category = str(private_setting(st,'KEEPA_CATEGORY_ID','')).strip() if private else ''
+    keepa_enabled = private and bool(keepa_key) and bool(re.fullmatch(r'[1-9][0-9]{0,14}',category)) and str(private_setting(st,'KEEPA_ENABLED',False)).lower()=='true'
+    st.caption('YouTube: '+('configured' if youtube_key else 'not configured')+' · Amazon / Keepa: '+('enabled (one category request per scan)' if keepa_enabled else 'disabled; no paid calls'))
+    st.caption('Set private server secrets once. Keepa needs a separate API plan and explicit KEEPA_ENABLED=true; one list costs 50 tokens. No keys are stored in the repository.')
     chosen=st.multiselect('Consumer categories',list(CATEGORIES),default=list(CATEGORIES))
     keyword=st.text_input('Optional product / brand keyword',max_chars=120,key='auto_keyword')
     if st.button('Scan for opportunities',type='primary'):
         st.session_state.pop('auto_scan',None)
         try:
             with st.spinner('Checking public news, search trends and App Store rankings…'):
-                result=scan(rss,news_url,chosen,datetime.now(timezone.utc),keyword)
+                result=scan(rss,news_url,chosen,datetime.now(timezone.utc),keyword,
+                            fetch_youtube=(lambda:youtube_chart(youtube_key)) if youtube_key else None,
+                            fetch_amazon=(lambda:keepa_chart(keepa_key,category)) if keepa_enabled else None)
                 if result['apps']:
                     prior=st.session_state.get('auto_apps_latest')
                     result['app_prior_time']=prior['time'] if prior else None
@@ -176,6 +236,13 @@ def render(st, rss, news_url, links):
                 prior_time=result.get('app_prior_time')
                 st.caption('Compared with '+prior_time if prior_time else 'First successful scan; no rank-change baseline yet.')
                 st.caption('Rank changes compare successful scans in this browser session; not a fixed daily interval. Chart rank is not downloads, revenue or proof of demand acceleration.')
+        for name, rows in result.get('optional_sources',{}).items():
+            with st.expander(name):
+                st.dataframe(rows,hide_index=True)
+                if name.startswith('Keepa'):
+                    st.caption('Top 50 positions in the configured category list, not unit sales or actual Amazon Movers & Shakers. Product identity is ASIN only. No persistent history yet.')
+                else:
+                    st.caption('YouTube chart coverage is limited; cumulative views are not growth or sales. No persistent history.')
         st.caption('Feed publication time may differ from event time; results are incomplete, and syndication may repeat stories. Personal research preview; no commercial redistribution rights established.')
     st.subheader('Find social conversations')
     term=st.text_input('Search term for social sources',max_chars=120,key='auto_social_term')
