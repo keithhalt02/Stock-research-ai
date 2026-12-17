@@ -15,6 +15,7 @@ from demand_acceleration import assess_headlines, windows as acceleration_window
 from cross_source_demand import attach_cross_source, social_first_candidate
 from stock_candidates import directory as parse_issuers, candidates as stock_candidates
 from materiality import annual_baseline, default_scenarios, required_exposure
+from discovery_v62 import merge_groups, brand_matches, match_social_batch, discover_social
 
 CATEGORIES = {
     'Toys / games': 'toys OR collectibles OR gaming',
@@ -84,7 +85,12 @@ def scan(rss, news_url, categories, now, keyword='', fetch_apps=apple_chart,
             rows, stamp = rss(url)
             return name, rows, None
         except Exception:
-            return name, [], 'Feed unavailable; no conclusion can be drawn.'
+            # One bounded retry for transient feed failures; never treat a failure as zero demand.
+            try:
+                rows, stamp = rss(url)
+                return name, rows, None
+            except Exception:
+                return name, [], 'Feed unavailable after retry; no conclusion can be drawn.'
     apps, app_error = [], None
     optional_rows, optional_errors = {}, []
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -212,7 +218,17 @@ def identify_stocks(result, rss, news_url, load_directory):
         followups=list(pool.map(research,leads[:5]))
     for i,lead in enumerate(leads):
         rows,failed=followups[i] if i<len(followups) else ([],False)
-        lead['stock_candidates']=stock_candidates(lead,result.get('apps',[]),issuers,rows)
+        found={}
+        for alias in lead.get('aliases',[lead['topic']]):
+            for candidate in stock_candidates(dict(lead,topic=alias),result.get('apps',[]),issuers,rows):
+                previous=found.setdefault(candidate['ticker'],candidate)
+                if previous is not candidate:
+                    previous['evidence'].extend(e for e in candidate['evidence'] if e not in previous['evidence'])
+        for candidate in brand_matches(lead,issuers):
+            previous=found.setdefault(candidate['ticker'],candidate)
+            if previous is not candidate:
+                previous['evidence'].extend(e for e in candidate['evidence'] if e not in previous['evidence'])
+        lead['stock_candidates']=list(found.values())[:8]
         lead['ownership_search']='failed' if failed else ('completed' if i<len(followups) else 'not requested')
     result['stock_directory_checked']=True
 
@@ -327,11 +343,19 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
     st.caption('Enable only for sources whose terms permit 90-day storage, on a private persistent disk. YouTube data is not stored.')
     chosen=st.multiselect('Consumer categories',list(CATEGORIES),default=list(CATEGORIES))
     keyword=st.text_input('Optional product / brand keyword',max_chars=120,key='auto_keyword')
+    social_batch=st.session_state.get('social_result')
+    use_sample=st.checkbox('Include my latest analyzed comment subject in this scan',value=bool(social_batch),disabled=not bool(social_batch))
+    public_social=st.checkbox('Search public Bluesky posts (experimental, personal research only)',value=False)
+    st.caption('Optional: up to four public search queries, no paid API or login. Search may be unavailable; raw posts are not retained. English posts do not establish US geography or purchases.')
     if st.button('Scan for opportunities',type='primary'):
         st.session_state.pop('auto_scan',None)
         try:
             with st.spinner('Checking public news, search trends and App Store rankings…'):
-                result=scan(rss,news_url,chosen,datetime.now(timezone.utc),keyword,
+                now=datetime.now(timezone.utc)
+                sample_subject=str((social_batch or {}).get('subject','')).strip()[:120] if use_sample else ''
+                effective_keyword=keyword.strip() or sample_subject
+                social_discovery=discover_social(public_json,chosen,now,effective_keyword) if public_social else []
+                result=scan(rss,news_url,chosen,now,effective_keyword,
                             fetch_youtube=(lambda:youtube_chart(youtube_key)) if youtube_key else None,
                             fetch_amazon=(lambda:keepa_chart(keepa_key,category)) if keepa_enabled else None)
                 if result['apps']:
@@ -349,9 +373,14 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
                             result['daily_history'][source]=compare_history(history_path,source,rows,result['retrieved_utc'])
                         except Exception:
                             result['errors'].append({'source':source+' history','error':'Private history storage unavailable or invalid; live results retained.'})
+                result['social_discovery']=social_discovery
                 result['research_groups'],result['research_headlines']=triage(result)
-                groups=result['research_groups']
-                result['trend_leads']=(groups['demand']+groups['supply']+groups['risk'])[:20]
+                groups=merge_groups(result['research_groups'])
+                # Unmatched analyzed subjects remain researchable without requiring news coverage.
+                if sample_subject and not any(match_social_batch(social_batch,lead) for items in groups.values() for lead in items):
+                    groups['watch'].insert(0,dict(topic=sample_subject,aliases=[sample_subject],status='Imported social subject; sales and market timing unverified.',evidence={},rank_gain_7d=None,source_types=1,priority=1))
+                social_leads=[lead for items in groups.values() for lead in items if use_sample and match_social_batch(social_batch,lead)]
+                result['trend_leads']=list({id(lead):lead for lead in social_leads+groups['demand']+groups['supply']+groups['risk']}.values())[:20]
                 if load_directory is not None:
                     try:
                         identify_stocks(result,rss,news_url,load_directory)
@@ -379,15 +408,29 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
     if result:
         result['social_first_candidate']=social_candidate
         attach_cross_source(result,social_batch)
+        from cross_source_demand import combine
+        for items in result.get('research_groups',{}).values():
+            for lead in items:
+                linked=match_social_batch(social_batch,lead)
+                if linked:
+                    lead['cross_source_demand']=combine(lead,linked)
+        if result.get('social_discovery'):
+            st.subheader('Public social discovery — research leads only')
+            for item in result['social_discovery']:
+                st.write(item['topic']+' — '+item['status'])
+                st.caption(str(item['matched_posts'])+' unique recent search hits · '+str(item['signals']))
+                if item['candidate_topics']:
+                    st.write('Unverified product phrases: '+', '.join(item['candidate_topics']))
+                st.link_button('Inspect public search',item['url'])
         st.caption('Last scan: '+result['retrieved_utc'])
         st.write(f"{len(result['news'])} dated headline leads · {len(result['trends'])} trending topics · {len(result.get('apps',[]))} ranked apps · {len(result['errors'])} failed feeds")
         for error in result['errors']:
             st.warning(error['source']+': '+error['error'])
-        st.subheader('V6.1 research radar')
+        st.subheader('V6.2 research radar')
         st.caption('Prioritizes reported demand clues and supply constraints, not popularity. Headline claims are unverified; earliest observed reporting is not first disclosure or evidence of market pricing.')
         groups=result.get('research_groups',{})
         st.caption('Cross-source rating links the latest Social Intelligence sample only when its exact product, US geography and four complete weeks match the scan. Analyze dated comments in Social Intelligence, then return here. No missing evidence is scored as zero.')
-        st.download_button('Download entire research summary',report(result),file_name='research_v6_1.json',mime='application/json',key='v6_report')
+        st.download_button('Download entire research summary',report(result),file_name='research_v6_2.json',mime='application/json',key='v6_report')
         st.caption('Personal research summary with source links, issuer candidates and available financial scenarios. Excludes raw optional API data and social replies.')
         st.write(f"{len(groups.get('demand',[]))} demand clues · {len(groups.get('supply',[]))} supply constraints · {len(groups.get('risk',[]))} risks · {len(groups.get('watch',[]))} attention-only leads")
         sections={'Demand clues':'demand','Supply constraints':'supply','Negative / mixed signals':'risk','Attention-only watchlist':'watch'}
@@ -400,6 +443,8 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
         for index, lead in enumerate(leads):
             with st.expander(lead['topic']+' — '+str(lead['source_types'])+' feed types',expanded=index==0 and section!='Attention-only watchlist'):
                 st.caption(lead['status'])
+                if len(lead.get('aliases',[]))>1:
+                    st.caption('Related labels from shared evidence: '+', '.join(lead['aliases']))
                 if lead.get('first_observed_headline_utc'):
                     st.caption('Earliest headline in this scan: '+lead['first_observed_headline_utc'])
                 st.caption(lead.get('market_awareness','Market awareness not assessed.'))
