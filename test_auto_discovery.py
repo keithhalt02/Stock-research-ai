@@ -14,7 +14,10 @@ class AutoDiscoveryTests(unittest.TestCase):
             if url==TRENDS:
                 return [{'title':'Trending topic','link':'https://example.com/trend'}],'now'
             return rows,'now'
-        result=scan(rss,lambda q:q,['Toys / games','Food / beverages'],now)
+        result=scan(rss,lambda q:q,['Toys / games','Food / beverages'],now,fetch_apps=lambda: [{'id':'1','rank':1,'name':'Example app'}])
+        self.assertEqual(result['apps'][0]['id'],'1')
+        self.assertEqual(result['queries'],4)
+        self.assertEqual(result['errors'],[])
         self.assertEqual(len(result['news']),1)
         self.assertEqual(len(result['news'][0]['categories']),2)
         self.assertEqual(result['news'][0]['headline_keywords'],['sold out'])
@@ -23,8 +26,12 @@ class AutoDiscoveryTests(unittest.TestCase):
     def test_failure_not_zero_demand(self):
         def rss(url):
             raise RuntimeError('unavailable')
-        result=scan(rss,lambda q:q,['Technology'],datetime.now(timezone.utc))
-        self.assertEqual(len(result['errors']),2)
+        def apps():
+            raise RuntimeError('unavailable')
+        result=scan(rss,lambda q:q,['Technology'],datetime.now(timezone.utc),fetch_apps=apps)
+        self.assertEqual(len(result['errors']),3)
+        self.assertEqual(result['apps'],[])
+        self.assertIn('US App Store top free apps',[e['source'] for e in result['errors']])
         self.assertEqual(result['news'],[])
 
     def test_invalid_link(self):
