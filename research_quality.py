@@ -1,7 +1,7 @@
 """V6 research triage. Headline claims and chart changes are not verified sales."""
 import re
 import json
-from trend_leads import discover, phrase, valid_term
+from trend_leads import discover, phrase, valid_term, contains
 
 NEG = re.compile(r'\b(recall(?:s|ed)?|recalled|sales (?:fall|fell|drop|decline|slump)|demand (?:falls|fell|drops|declines|slumps)|refunds|product returns|discontinued)\b', re.I)
 POS = re.compile(r'\b(sold out|sells out|selling out|out of stock|stockouts?|surging demand|demand (?:surges?|soars?|jumps?|rises?|spikes?)|sales (?:surge[sd]?|soar[sd]?|jump[sed]*|rise[sn]?|spike[sd]?)|record sales|repeat purchases)\b', re.I)
@@ -49,10 +49,11 @@ def unique_news(rows):
         words = set(phrase(title).split())
         if not words or not url.startswith('https://') or url in seen_urls:
             continue
-        if any(len(words & old) / len(words | old) >= .82 for old in seen_words):
+        kind = classify(title)
+        if any(kind == old_kind and len(words & old) / len(words | old) >= .82 for old_kind, old in seen_words):
             continue
         seen_urls.add(url)
-        seen_words.append(words)
+        seen_words.append((kind, words))
         kept.append(row)
     return kept
 
@@ -74,7 +75,15 @@ def triage(scan):
         if not any(e['url']==row['url'] for e in bucket):
             bucket.append(dict(url=row['url'],title=row['title'],publisher=row.get('publisher','')))
     groups = {'demand':[], 'supply':[], 'risk':[], 'watch':[]}
-    for lead in by_key.values():
+    for key, lead in by_key.items():
+        # Newly recovered subjects also need contrary and uncertain headline evidence.
+        for row in news:
+            if not contains(row['title'], key):
+                continue
+            if any(e['url']==row['url'] for items in lead['evidence'].values() for e in items):
+                continue
+            lead['evidence'].setdefault('Other news',[]).append(
+                dict(url=row['url'],title=row['title'],publisher=row.get('publisher','')))
         rows = unique_news([e for k, ev in lead['evidence'].items()
                             if 'headline' in k.lower() or 'news' in k.lower() for e in ev])
         kinds = {classify(row['title']) for row in rows}
@@ -83,6 +92,10 @@ def triage(scan):
         gain = lead.get('rank_gain_7d')
         if 'negative / risk' in kinds:
             group, status = 'risk', 'Negative or mixed headline evidence; investigate separately.'
+        elif any(classify(row['title']) == 'attention / unconfirmed' and
+                 (POS.search(row['title']) or NEG.search(row['title']) or SUPPLY.search(row['title']))
+                 for row in rows):
+            group, status = 'watch', 'Uncertain or potentially conflicting headline evidence; verify before treating as demand.'
         elif 'demand clue' in kinds:
             group, status = 'demand', 'Reported commercial-demand clue; verify sales and event date.'
         elif 'supply constraint' in kinds:
