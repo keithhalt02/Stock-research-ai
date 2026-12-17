@@ -11,6 +11,7 @@ from social_intelligence import analyze
 from demand_sources import apple_chart, rank_changes, youtube_chart
 from rank_history import compare as compare_history
 from trend_leads import discover as discover_trends
+from stock_candidates import directory as parse_issuers, candidates as stock_candidates
 
 CATEGORIES = {
     'Toys / games': 'toys OR collectibles OR gaming',
@@ -188,7 +189,31 @@ def private_setting(st, name, default=''):
     except Exception:
         return os.environ.get(name,default)
 
-def render(st, rss, news_url, links):
+def identify_stocks(result, rss, news_url, load_directory):
+    """One cached directory read and at most five targeted follow-up searches."""
+    issuers=parse_issuers(load_directory())
+    leads=result.get('trend_leads',[])
+    now=datetime.fromisoformat(result['retrieved_utc'])
+    def research(lead):
+        term=re.sub(r'["\r\n]',' ',lead['topic'])[:100]
+        q='"'+term+'" ("owned by" OR "parent company" OR manufacturer OR supplier OR retailer OR "maker of")'
+        try:
+            rows,_=rss(news_url(q))
+            recent=[row for row in rows if web_url(row.get('link','')) and
+                    (when:=as_date(row.get('date',''))) is not None and
+                    now-timedelta(days=365)<=when<=now]
+            return recent,False
+        except Exception:
+            return [],True
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        followups=list(pool.map(research,leads[:5]))
+    for i,lead in enumerate(leads):
+        rows,failed=followups[i] if i<len(followups) else ([],False)
+        lead['stock_candidates']=stock_candidates(lead,result.get('apps',[]),issuers,rows)
+        lead['ownership_search']='failed' if failed else ('completed' if i<len(followups) else 'not requested')
+    result['stock_directory_checked']=True
+
+def render(st, rss, news_url, links, load_directory=None):
     st.header('Automatic discovery')
     st.caption('One-click personal research. No scheduled jobs or paid API required. Optional sources use configured credentials only; rankings and attention are leads, not unit sales.')
     private = str(private_setting(st,'PRIVATE_APP_CONFIRMED',False)).lower()=='true'
@@ -227,6 +252,11 @@ def render(st, rss, news_url, links):
                         except Exception:
                             result['errors'].append({'source':source+' history','error':'Private history storage unavailable or invalid; live results retained.'})
                 result['trend_leads']=discover_trends(result)
+                if load_directory is not None:
+                    try:
+                        identify_stocks(result,rss,news_url,load_directory)
+                    except Exception:
+                        result['errors'].append({'source':'Stock identification','error':'SEC directory or issuer matching unavailable; no listing inferred.'})
                 st.session_state.auto_scan=result
         except ValueError as e:
             st.error(str(e))
@@ -238,6 +268,8 @@ def render(st, rss, news_url, links):
             st.warning(error['source']+': '+error['error'])
         st.subheader('Early trend radar')
         st.caption('Ranks research candidates by breadth of matching feeds and limited demand clues. Phrase matches may be coincidental; no verified sales, ownership or market awareness. Single-source leads remain available.')
+        if not result.get('stock_directory_checked'):
+            st.caption('Stock identification requires a valid SEC contact and successful directory retrieval.')
         leads=result.get('trend_leads',[])
         if not leads:
             st.info('No usable topic matches yet; inspect raw feeds below.')
@@ -246,6 +278,90 @@ def render(st, rss, news_url, links):
                 st.caption(lead['status'])
                 if lead['rank_gain_7d'] is not None:
                     st.write('App chart places gained in 7 days: '+str(lead['rank_gain_7d']))
+                if result.get('stock_directory_checked'):
+                    st.write('Potential US-listed beneficiaries — ownership not verified')
+                    if not lead.get('stock_candidates'):
+                        st.caption('No supported issuer match; keep the research lead.')
+                    for company in lead.get('stock_candidates',[]):
+                        st.write('
+                    st.markdown('**'+kind+'**')
+                    for ev in evidence[:5]:
+                        st.write(ev['title'])
+                        st.markdown('[Open evidence]('+ev['url']+')')
+        st.subheader('Recent headline leads')
+        for i,row in enumerate(result['news'][:25]):
+            with st.expander(row['title']):
+                st.caption(row['publisher']+' · '+row['published_utc']+' · '+', '.join(row['categories']))
+                st.write('Headline keywords: '+(', '.join(row['headline_keywords']) or 'None'))
+                st.link_button('Read source',row['url'])
+                st.caption('Check event date, independent corroboration, actual sales, company ownership and financial exposure. No ticker inferred.')
+        with st.expander('US trending topics (not necessarily consumer products)'):
+            for row in result['trends']:
+                st.write(row['title'])
+                st.link_button('Open trend',row['url'])
+        if result.get('apps'):
+            with st.expander('US App Store top free apps — adoption leads'):
+                st.dataframe(result.get('app_changes',result['apps']),hide_index=True)
+                prior_time=result.get('app_prior_time')
+                st.caption('Compared with '+prior_time if prior_time else 'First successful scan; no rank-change baseline yet.')
+                st.caption('Rank changes compare successful scans in this browser session; not a fixed daily interval. Chart rank is not downloads, revenue or proof of demand acceleration.')
+        for name, rows in result.get('optional_sources',{}).items():
+            with st.expander(name):
+                st.dataframe(rows,hide_index=True)
+                if name.startswith('Keepa'):
+                    st.caption('Top 50 positions in the configured category list, not unit sales or actual Amazon Movers & Shakers. Product identity is ASIN only. Historical tracking requires separate permission and configuration.')
+                else:
+                    st.caption('YouTube chart coverage is limited; cumulative views are not growth or sales. No persistent history.')
+        if result.get('daily_history'):
+            st.subheader('Historical rank movement')
+            st.caption('First successful scan per UTC day, compared with exactly 7, 30 and 90 days earlier. Positive change means places gained. Missing data is not zero; no implied sales.')
+            for source, history in result['daily_history'].items():
+                with st.expander(source+' — '+str(history['days_observed'])+' observed days'):
+                    st.caption('Daily baseline recorded '+history['observed'])
+                    names={str(row['id']):row.get('name','') for row in result.get('apps',[])} if source=='apple-us-free' else {}
+                    st.dataframe([dict(row,name=names.get(row['id'],'')) for row in history['rows']],hide_index=True)
+        st.caption('Feed publication time may differ from event time; results are incomplete, and syndication may repeat stories. Personal research preview; no commercial redistribution rights established.')
+    st.subheader('Find social conversations')
+    term=st.text_input('Search term for social sources',max_chars=120,key='auto_social_term')
+    if term.strip():
+        for label,url in links(term).items():
+            st.link_button(label,url)
+        st.link_button('Bluesky search','https://bsky.app/search?q='+quote_plus(term))
+    st.divider()
+    st.subheader('Experimental public replies — Bluesky')
+    st.caption('Uses the official public thread API. Paste one public post URL to retrieve up to 200 returned replies, two levels deep. No login, author profiles, likes, private data, automatic export, or persistent storage. This is a selected thread, not a representative market sample.')
+    url=st.text_input('Bluesky public post URL',max_chars=500)
+    allowed=st.checkbox('I am using this for personal research and have permission or another valid basis to analyze this content.',key='bsky_permission')
+    if st.button('Fetch and analyze public replies',disabled=not allowed):
+        st.session_state.pop('bsky_summary',None)
+        try:
+            with st.spinner('Fetching public replies…'):
+                rows=thread_sample(url)
+                if not rows:
+                    st.info('No accessible replies returned. This does not establish that there are no replies.')
+                else:
+                    summary=analyze(rows,datetime.now(timezone.utc).date()-timedelta(days=1))
+                    st.session_state.bsky_summary={'url':url,'summary':summary}
+        except Exception:
+            st.warning('Public API request unavailable or invalid post URL. No data was inferred. Try another public post or use the permitted CSV workflow.')
+    if not allowed:
+        st.session_state.pop('bsky_summary',None)
+    batch=st.session_state.get('bsky_summary')
+    if batch:
+        r=batch['summary']
+        st.caption('Analyzed source: '+batch['url'])
+        st.write(f"{r['unique_texts']} unique reply texts · {r['duplicates']} duplicate texts")
+        st.dataframe([{'signal':k,'matching_texts':v} for k,v in r['all_counts'].items()],hide_index=True)
+        st.caption(r['limitations'])
+        st.warning('No commercial clearance established. Do not generalize a selected thread or treat reports as sales.')
+        if st.button('Clear reply analysis'):
+            st.session_state.pop('bsky_summary',None)
+            st.rerun()
++company['ticker']+' — '+company['name']+' ('+company['exchange']+')')
+                        st.markdown('[SEC issuer filings]('+company['sec_url']+')')
+                        for ev in company['evidence'][:5]:
+                            st.markdown('[Match evidence]('+ev['url']+') — '+ev['reason'])
+                    st.caption('Additional ownership headline search: '+lead.get('ownership_search','not requested'))
                 for kind, evidence in lead['evidence'].items():
                     st.markdown('**'+kind+'**')
                     for ev in evidence[:5]:
