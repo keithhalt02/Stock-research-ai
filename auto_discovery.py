@@ -11,6 +11,7 @@ from social_intelligence import analyze
 from demand_sources import apple_chart, rank_changes, youtube_chart
 from rank_history import compare as compare_history
 from research_quality import triage, report, timing_assessment
+from demand_acceleration import assess_headlines, windows as acceleration_windows
 from stock_candidates import directory as parse_issuers, candidates as stock_candidates
 from materiality import annual_baseline, default_scenarios, required_exposure
 
@@ -253,6 +254,48 @@ def attach_market_timing(result, rss, news_url):
         items.sort(key=lambda lead:(lead['market_timing']['status']=='Investor coverage found',-lead['priority'],lead['topic'].casefold()))
 
 
+
+def attach_demand_acceleration(result, rss, news_url):
+    """Four identical searches with separate weekly dates, at most five leads."""
+    now=datetime.fromisoformat(result['retrieved_utc'])
+    leads=result.get('trend_leads',[])[:5]
+    def research(lead):
+        term=re.sub(r'["\r\n]',' ',lead['topic'])[:100].strip()
+        batches=[]
+        for start,end in acceleration_windows(now):
+            # Query slightly wider at the lower edge; enforce exact UTC dates below.
+            q='"'+term+'" after:'+(start-timedelta(days=1)).date().isoformat()+' before:'+end.date().isoformat()
+            batch={'rows':[],'failed':False,'truncated':False}
+            try:
+                found,_=rss(news_url(q))
+                # app.rss returns at most 35 rows. A full result is potentially capped.
+                batch['truncated']=len(found)>=35
+                for row in found[:35]:
+                    when=as_date(row.get('date',''))
+                    if when is None:
+                        batch['failed']=True
+                        continue
+                    if start<=when<end and web_url(row.get('link','')):
+                        batch['rows'].append(dict(title=str(row.get('title','')),
+                            url=row['link'],publisher=str(row.get('source','')),published_utc=when.isoformat()))
+            except Exception:
+                batch['failed']=True
+            batches.append(batch)
+        return assess_headlines(lead['topic'],batches,now)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        assessments=list(pool.map(research,leads))
+    for lead, assessment in zip(leads,assessments):
+        lead['demand_acceleration']=assessment
+        if assessment['status']=='Incomplete or capped feed; acceleration unknown':
+            result['errors'].append({'source':'Weekly demand evidence: '+lead['topic'],
+                'error':'A weekly search was unavailable, undated or reached the result limit; no acceleration conclusion.'})
+    for items in result.get('research_groups',{}).values():
+        for lead in items:
+            lead.setdefault('demand_acceleration',{'status':'Not checked; acceleration unknown'})
+    # Keep the market-timing rank unchanged until the new metric is validated on live data.
+    result['acceleration_queries']=4*len(leads)
+
+
 def attach_materiality(result, load_financials):
     """Check at most five unique issuers per scan; preserve all other leads."""
     checked={}
@@ -314,6 +357,7 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
                     except Exception:
                         result['errors'].append({'source':'Stock identification','error':'SEC directory or issuer matching unavailable; no listing inferred.'})
                 attach_market_timing(result,rss,news_url)
+                attach_demand_acceleration(result,rss,news_url)
                 if load_financials is not None and result.get('stock_directory_checked'):
                     attach_materiality(result,load_financials)
                 st.session_state.auto_scan=result
@@ -353,6 +397,15 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
                     st.caption(str(timing['investor_coverage_age_days'])+' days since earliest investor-related headline found')
                 for ev in timing.get('evidence',[]):
                     st.markdown('[Historical evidence]('+ev['url']+') — '+ev['published_utc'][:10]+' · '+ev['title'])
+                acceleration=lead.get('demand_acceleration',{})
+                st.write('Weekly demand evidence: '+acceleration.get('status','Not checked; acceleration unknown'))
+                if acceleration.get('weeks'):
+                    st.dataframe(acceleration['weeks'],hide_index=True)
+                    rates=acceleration.get('growth_pct',[])
+                    if rates:
+                        st.caption('Week-to-week headline count changes: '+', '.join(f'{x:+.1f}%' for x in rates))
+                if acceleration.get('limitation'):
+                    st.caption(acceleration['limitation'])
                 if lead['rank_gain_7d'] is not None:
                     st.write('App chart places gained in 7 days: '+str(lead['rank_gain_7d']))
                 if 'stock_candidates' in lead:
