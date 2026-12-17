@@ -15,9 +15,10 @@ import yfinance as yf
 from financial_truth import financial_periods
 from audit_guard import validate_review
 from social_intelligence import render as render_social
+from auto_discovery import render as render_auto
 
 st.set_page_config(page_title='Market Intelligence', page_icon='🔎', layout='wide')
-VERSION = '4.0.0-preview'
+VERSION = '5.0.0-preview'
 
 def sec_contact_input(page_key):
     """Use private server secrets first; otherwise retain contact only in this session."""
@@ -398,7 +399,7 @@ for key,default in [('watch',[]),('evidence',[]),('research',{}),('feeds',{}),('
     if key not in st.session_state: st.session_state[key]=default
 st.title('Market Intelligence')
 st.caption(f'v{VERSION} • Financial Truth Engine + Social Intelligence • Optional free-plan AI chat')
-page=st.radio('Research desk',['Discover','Company','Valuation','Evidence','Social','Watchlist','AI chat','AI review'],horizontal=True,label_visibility='collapsed')
+page=st.radio('Research desk',['Discover','Auto scan','Company','Valuation','Evidence','Social','Watchlist','AI chat','AI review'],horizontal=True,label_visibility='collapsed')
 st.caption('Research tool, not a trading signal. Missing data is not zero. No automatic trades.')
 
 if page=='Discover':
@@ -425,6 +426,9 @@ if page=='Discover':
             if not r: st.info('Not enough complete numeric intervals; no change calculated.')
         except Exception as e: st.warning(str(e))
     st.info('Find the brand owner, verify a US listing and estimate exposure to the trend before adding it to your watchlist. No automatic ownership mapping in this release.')
+
+elif page=='Auto scan':
+    render_auto(st, rss, news_url, links)
 
 elif page=='Company':
     st.header('Company research')
