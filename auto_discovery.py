@@ -12,6 +12,7 @@ from demand_sources import apple_chart, rank_changes, youtube_chart
 from rank_history import compare as compare_history
 from research_quality import triage, report, timing_assessment
 from demand_acceleration import assess_headlines, windows as acceleration_windows
+from cross_source_demand import attach_cross_source
 from stock_candidates import directory as parse_issuers, candidates as stock_candidates
 from materiality import annual_baseline, default_scenarios, required_exposure
 
@@ -365,6 +366,7 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
             st.error(str(e))
     result=st.session_state.get('auto_scan')
     if result:
+        attach_cross_source(result,st.session_state.get('social_result'))
         st.caption('Last scan: '+result['retrieved_utc'])
         st.write(f"{len(result['news'])} dated headline leads · {len(result['trends'])} trending topics · {len(result.get('apps',[]))} ranked apps · {len(result['errors'])} failed feeds")
         for error in result['errors']:
@@ -372,6 +374,7 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
         st.subheader('V6.1 research radar')
         st.caption('Prioritizes reported demand clues and supply constraints, not popularity. Headline claims are unverified; earliest observed reporting is not first disclosure or evidence of market pricing.')
         groups=result.get('research_groups',{})
+        st.caption('Cross-source rating links the latest Social Intelligence sample only when its exact product, US geography and four complete weeks match the scan. Analyze dated comments in Social Intelligence, then return here. No missing evidence is scored as zero.')
         st.download_button('Download entire research summary',report(result),file_name='research_v6_1.json',mime='application/json',key='v6_report')
         st.caption('Personal research summary with source links, issuer candidates and available financial scenarios. Excludes raw optional API data and social replies.')
         st.write(f"{len(groups.get('demand',[]))} demand clues · {len(groups.get('supply',[]))} supply constraints · {len(groups.get('risk',[]))} risks · {len(groups.get('watch',[]))} attention-only leads")
@@ -406,6 +409,14 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
                         st.caption('Week-to-week headline count changes: '+', '.join(f'{x:+.1f}%' for x in rates))
                 if acceleration.get('limitation'):
                     st.caption(acceleration['limitation'])
+                combined=lead.get('cross_source_demand',{})
+                st.write('Cross-source demand: '+combined.get('status','Not linked'))
+                if combined.get('score') is not None:
+                    st.write('Evidence rating: '+str(combined['score'])+'/4')
+                    st.caption('Social purchase-share trend: '+combined['social_status'])
+                    st.dataframe(combined['social_weekly'],hide_index=True)
+                if combined.get('limitation'):
+                    st.caption(combined['limitation'])
                 if lead['rank_gain_7d'] is not None:
                     st.write('App chart places gained in 7 days: '+str(lead['rank_gain_7d']))
                 if 'stock_candidates' in lead:
