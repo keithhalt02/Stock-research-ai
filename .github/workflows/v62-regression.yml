@@ -1,0 +1,19 @@
+name: V6.2 regression
+on:
+  push:
+    branches: [research-intelligence-v6-2]
+  pull_request:
+    branches: [research-intelligence-v6-1]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m compileall -q .
+      - run: python -m unittest -v test_discovery_v62
