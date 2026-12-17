@@ -19,7 +19,7 @@ def valid_term(term):
     parts=term.split()
     return 1<=len(parts)<=7 and len(term)>=5 and term not in GENERIC and any(c.isalpha() for c in term)
 
-def discover(scan):
+def discover(scan, limit=30):
     candidates={}
     news=scan.get('news',[])
     trends=scan.get('trends',[])
@@ -79,4 +79,4 @@ def discover(scan):
         item.update(evidence=evidence,source_types=len(groups),priority=score,
                     status='Cross-feed lead; independence and identity unverified' if len(groups)>1 else 'Single-source lead')
         result.append(item)
-    return sorted(result,key=lambda x:(-x['priority'],x['topic'].casefold()))[:30]
+    return sorted(result,key=lambda x:(-x['priority'],x['topic'].casefold()))[:limit]
