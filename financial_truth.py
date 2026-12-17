@@ -5,10 +5,11 @@ from math import isfinite
 FLOW_TAGS = {
     'Revenue': ('RevenueFromContractWithCustomerExcludingAssessedTax','Revenues','SalesRevenueNet'),
     'Operating income': ('OperatingIncomeLoss',),
-    'Net income': ('NetIncomeLoss','ProfitLoss'),
+    'Consolidated net income': ('ProfitLoss',),
+    'Net income attributable to parent': ('NetIncomeLoss',),
     'Operating cash flow': ('NetCashProvidedByUsedInOperatingActivities',),
     'Capital expenditure': ('PaymentsToAcquirePropertyPlantAndEquipment','PaymentsToAcquireProductiveAssets'),
-    'Interest expense': ('InterestExpense','InterestAndDebtExpense'),
+    'Interest expense': ('InterestExpense','InterestAndDebtExpense','InterestExpenseNonOperating'),
 }
 POINT_TAGS = {
     'Cash and equivalents': ('CashAndCashEquivalentsAtCarryingValue',),
@@ -122,7 +123,8 @@ def calculate(rows):
             x,y=p
             out.append({'metric':name,'value':round(x['USD']/y['USD']*scale,4),'unit':unit,
                 'formula':a+' / '+b+(' x 100' if scale==100 else ''),'source':x['source']})
-    ratio('Net profit margin','Net income','Revenue',100,'%')
+    ratio('Consolidated net profit margin','Consolidated net income','Revenue',100,'%')
+    ratio('Parent-attributable income / consolidated revenue','Net income attributable to parent','Revenue',100,'%')
     ratio('Operating margin','Operating income','Revenue',100,'%')
     ratio('Operating-income interest coverage (not covenant or debt-service coverage)','Operating income','Interest expense',1,'x')
     p=pair('Operating cash flow','Capital expenditure')
@@ -133,8 +135,8 @@ def calculate(rows):
     p=pair('Long-term debt, current','Long-term debt, noncurrent')
     if p and all(x['USD']>=0 for x in p):
         x,y=p
-        out.append({'metric':'Long-term debt including current portion (not total debt)','value':x['USD']+y['USD'],'unit':'USD',
-            'formula':'Current portion + noncurrent long-term debt; excludes other borrowings','source':x['source']})
+        out.append({'metric':'Long-term debt carrying amount including current portion (not total debt)','value':x['USD']+y['USD'],'unit':'USD',
+            'formula':'Current portion + noncurrent carrying amount; may be net of issuance costs or discounts; excludes other borrowings','source':x['source']})
     for row in rows:
         prior=row.get('prior_year')
         if prior and prior['USD']>0:
