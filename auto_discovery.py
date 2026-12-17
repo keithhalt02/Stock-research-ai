@@ -12,6 +12,7 @@ from demand_sources import apple_chart, rank_changes, youtube_chart
 from rank_history import compare as compare_history
 from trend_leads import discover as discover_trends
 from stock_candidates import directory as parse_issuers, candidates as stock_candidates
+from materiality import annual_baseline, default_scenarios, required_exposure
 
 CATEGORIES = {
     'Toys / games': 'toys OR collectibles OR gaming',
@@ -213,7 +214,21 @@ def identify_stocks(result, rss, news_url, load_directory):
         lead['ownership_search']='failed' if failed else ('completed' if i<len(followups) else 'not requested')
     result['stock_directory_checked']=True
 
-def render(st, rss, news_url, links, load_directory=None):
+def attach_materiality(result, load_financials):
+    """Check at most five unique issuers per scan; preserve all other leads."""
+    checked={}
+    for lead in result.get('trend_leads',[]):
+        for company in lead.get('stock_candidates',[]):
+            cik=company.get('cik')
+            if cik not in checked and len(checked)<5:
+                try:
+                    baseline=annual_baseline(load_financials(int(cik)))
+                    checked[cik]={'baseline':baseline,'scenarios':default_scenarios(baseline)}
+                except Exception:
+                    checked[cik]={'error':'Reported annual USD revenue unavailable or ambiguous.'}
+            company['materiality']=checked.get(cik,{'error':'Not checked: five-issuer scan limit.'})
+
+def render(st, rss, news_url, links, load_directory=None, load_financials=None):
     st.header('Automatic discovery')
     st.caption('One-click personal research. No scheduled jobs or paid API required. Optional sources use configured credentials only; rankings and attention are leads, not unit sales.')
     private = str(private_setting(st,'PRIVATE_APP_CONFIRMED',False)).lower()=='true'
@@ -257,6 +272,8 @@ def render(st, rss, news_url, links, load_directory=None):
                         identify_stocks(result,rss,news_url,load_directory)
                     except Exception:
                         result['errors'].append({'source':'Stock identification','error':'SEC directory or issuer matching unavailable; no listing inferred.'})
+                if load_financials is not None and result.get('stock_directory_checked'):
+                    attach_materiality(result,load_financials)
                 st.session_state.auto_scan=result
         except ValueError as e:
             st.error(str(e))
@@ -285,6 +302,23 @@ def render(st, rss, news_url, links, load_directory=None):
                     for company in lead.get('stock_candidates',[]):
                         st.write(chr(36)+company['ticker']+' — '+company['name']+' ('+company['exchange']+')')
                         st.markdown('[SEC issuer filings]('+company['sec_url']+')')
+                        assessment=company.get('materiality')
+                        if assessment:
+                            if assessment.get('error'):
+                                st.caption(assessment['error'])
+                            else:
+                                base=assessment['baseline']
+                                st.caption('Reported annual financials through '+base['period_end']+' · USD')
+                                st.write(f"Revenue: {base['revenue']:,.0f} USD")
+                                for label, key in [('Operating income','operating_income'),('Consolidated net income','net_income')]:
+                                    if base[key] is not None:
+                                        st.write(f"{label}: {base[key]:,.0f} USD")
+                                if base['revenue_yoy_pct'] is not None:
+                                    st.write(f"Reported annual revenue growth: {base['revenue_yoy_pct']:.2f}%")
+                                st.markdown('[Annual filing]('+base['source']+')')
+                                st.caption('Illustrative sensitivity only: assume product contributes 1%, 5% or 10% of company sales; product revenue grows 10%, 25% or 50%; incremental operating margin 20%. None is inferred from search or social data. Assumes no cannibalization or other changes.')
+                                st.dataframe(assessment['scenarios'],hide_index=True)
+                                st.caption('At hypothetical 25% product revenue growth, a 4% existing revenue share is needed to lift total revenue by 1%; a 20% share is needed for a 5% lift. Actual product revenue share and incremental margin remain unknown.')
                         for ev in company['evidence'][:5]:
                             st.markdown('[Match evidence]('+ev['url']+') — '+ev['reason'])
                     st.caption('Additional ownership headline search: '+lead.get('ownership_search','not requested'))
