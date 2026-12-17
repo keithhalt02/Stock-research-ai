@@ -59,6 +59,14 @@ def candidates(lead, apps, issuers, extra_news=()):
             continue
         for issuer in by_name.get(issuer_name(app.get('developer','')),[]):
             add(issuer,'App developer name matches SEC issuer name; ownership not verified',app.get('url',''))
+        # A distinctive multiword developer prefix can surface a candidate whose
+        # legal issuer has an extra suffix (e.g. a holding-company name).
+        developer=issuer_name(app.get('developer',''))
+        if len(developer.split())>=2 and len(developer)>=9 and contains(topic,developer):
+            matches=[issuer for issuer in issuers if issuer['alias'].startswith(developer+' ')]
+            if len({issuer['cik'] for issuer in matches})==1:
+                for issuer in matches:
+                    add(issuer,'App name and developer share a distinctive prefix with one SEC issuer; parent relationship not verified',app.get('url',''))
     news=[]
     for kind, evidence in lead.get('evidence',{}).items():
         if 'news' in kind.lower() or 'headline' in kind.lower():
