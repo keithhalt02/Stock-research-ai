@@ -54,6 +54,9 @@ def merge_groups(groups):
                 out.append(item)
                 continue
             match["aliases"]=list(dict.fromkeys(match["aliases"]+aliases))
+            # Prefer the explicit product driving a sales headline over a retailer label.
+            if any(re.search(r"\bas (?:viral\s+)?"+re.escape(label)+r"\s+(?:draw|drive|fuel|boost|lift|attract)", e.get("title",""),re.I) for e in item.get("evidence",{}).get("Demand-related headline",[])):
+                match["topic"]=label
             for kind,rows in item.get("evidence",{}).items():
                 bucket=match["evidence"].setdefault(kind,[])
                 bucket.extend(e for e in rows if e.get("url") not in {v.get("url") for v in bucket})
