@@ -16,9 +16,10 @@ from financial_truth import financial_periods
 from audit_guard import validate_review
 from social_intelligence import render as render_social
 from auto_discovery import render as render_auto
+from demand_sources import render as render_demand_sources
 
 st.set_page_config(page_title='Market Intelligence', page_icon='🔎', layout='wide')
-VERSION = '5.0.0-preview'
+VERSION = '5.1.0-preview'
 
 def sec_contact_input(page_key):
     """Use private server secrets first; otherwise retain contact only in this session."""
@@ -429,6 +430,7 @@ if page=='Discover':
 
 elif page=='Auto scan':
     render_auto(st, rss, news_url, links)
+    render_demand_sources(st)
 
 elif page=='Company':
     st.header('Company research')
