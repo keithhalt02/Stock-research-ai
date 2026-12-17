@@ -9,6 +9,7 @@ from urllib.parse import urlencode, urlparse, quote_plus
 from urllib.request import Request, urlopen
 from social_intelligence import analyze
 from demand_sources import apple_chart, rank_changes, youtube_chart
+from rank_history import compare as compare_history
 
 CATEGORIES = {
     'Toys / games': 'toys OR collectibles OR gaming',
@@ -196,6 +197,10 @@ def render(st, rss, news_url, links):
     keepa_enabled = private and bool(keepa_key) and bool(re.fullmatch(r'[1-9][0-9]{0,14}',category)) and str(private_setting(st,'KEEPA_ENABLED',False)).lower()=='true'
     st.caption('YouTube: '+('configured' if youtube_key else 'not configured')+' · Amazon / Keepa: '+('enabled (one category request per scan)' if keepa_enabled else 'disabled; no paid calls'))
     st.caption('Set private server secrets once. Keepa needs a separate API plan and explicit KEEPA_ENABLED=true; one list costs 50 tokens. No keys are stored in the repository.')
+    history_path=str(private_setting(st,'RANK_HISTORY_PATH','')).strip() if private else ''
+    history_sources={s.strip() for s in str(private_setting(st,'RANK_HISTORY_ALLOWED','')).split(',')} if history_path else set()
+    st.caption('Daily rank history: '+('configured for '+', '.join(sorted(history_sources- {''})) if history_path and history_sources- {''} else 'not enabled'))
+    st.caption('Enable only for sources whose terms permit 90-day storage, on a private persistent disk. YouTube data is not stored.')
     chosen=st.multiselect('Consumer categories',list(CATEGORIES),default=list(CATEGORIES))
     keyword=st.text_input('Optional product / brand keyword',max_chars=120,key='auto_keyword')
     if st.button('Scan for opportunities',type='primary'):
@@ -210,6 +215,16 @@ def render(st, rss, news_url, links):
                     result['app_prior_time']=prior['time'] if prior else None
                     result['app_changes']=rank_changes(prior['rows'] if prior else [],result['apps'])
                     st.session_state.auto_apps_latest={'rows':result['apps'],'time':result['retrieved_utc']}
+                result['daily_history']={}
+                history_inputs=[('apple-us-free',result.get('apps',[]))]
+                if keepa_enabled:
+                    history_inputs.append(('keepa-us-'+category,result.get('optional_sources',{}).get('Keepa US best sellers',[])))
+                for source, rows in history_inputs:
+                    if source in history_sources and rows:
+                        try:
+                            result['daily_history'][source]=compare_history(history_path,source,rows,result['retrieved_utc'])
+                        except Exception:
+                            result['errors'].append({'source':source+' history','error':'Private history storage unavailable or invalid; live results retained.'})
                 st.session_state.auto_scan=result
         except ValueError as e:
             st.error(str(e))
@@ -240,9 +255,17 @@ def render(st, rss, news_url, links):
             with st.expander(name):
                 st.dataframe(rows,hide_index=True)
                 if name.startswith('Keepa'):
-                    st.caption('Top 50 positions in the configured category list, not unit sales or actual Amazon Movers & Shakers. Product identity is ASIN only. No persistent history yet.')
+                    st.caption('Top 50 positions in the configured category list, not unit sales or actual Amazon Movers & Shakers. Product identity is ASIN only. Historical tracking requires separate permission and configuration.')
                 else:
                     st.caption('YouTube chart coverage is limited; cumulative views are not growth or sales. No persistent history.')
+        if result.get('daily_history'):
+            st.subheader('Historical rank movement')
+            st.caption('First successful scan per UTC day, compared with exactly 7, 30 and 90 days earlier. Positive change means places gained. Missing data is not zero; no implied sales.')
+            for source, history in result['daily_history'].items():
+                with st.expander(source+' — '+str(history['days_observed'])+' observed days'):
+                    st.caption('Daily baseline recorded '+history['observed'])
+                    names={str(row['id']):row.get('name','') for row in result.get('apps',[])} if source=='apple-us-free' else {}
+                    st.dataframe([dict(row,name=names.get(row['id'],'')) for row in history['rows']],hide_index=True)
         st.caption('Feed publication time may differ from event time; results are incomplete, and syndication may repeat stories. Personal research preview; no commercial redistribution rights established.')
     st.subheader('Find social conversations')
     term=st.text_input('Search term for social sources',max_chars=120,key='auto_social_term')
