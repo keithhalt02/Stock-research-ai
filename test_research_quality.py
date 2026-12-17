@@ -72,5 +72,51 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(candidates(lead,[app],issuers)[0]['ticker'],'ECF')
         self.assertFalse(candidates(lead,[dict(app,developer='Unrelated LLC')],issuers))
 
+
+    def test_live_v6_negated_sellout(self):
+        headline='The Air Jordan 4 "Bred" Still Hasn’t Sold Out'
+        self.assertEqual(classify(headline),'attention / unconfirmed')
+        groups,_=triage({'news':[row(headline,1)]})
+        self.assertFalse(groups['demand'])
+
+    def test_live_v6_named_products(self):
+        cases=[
+            ('Five Below Sales Jump 25% as Viral Squishy Dumplings Draw Millions','demand','Squishy Dumplings'),
+            ('Uncrustables are in high demand. Should parents worry about a shortage?','demand','Uncrustables'),
+            ('Unhype, skincare brand of Vijay Deverakonda, sells 75,000 units in two months; actor apologises to customers over stock shortage','demand','Unhype'),
+            ('AI buildout exacerbates shortage of printed circuit boards','supply','printed circuit boards'),
+            ('The PlayStation 5 and PS5 Pro are back in stock (update: sold out)','demand','PlayStation 5 and PS5 Pro'),
+            ('Taraji P. Henson’s M.A.C Collection Sold Out So Fast Not Even Her Mom Could Buy It','demand','Taraji P. Henson\'s M.A.C Collection'),
+        ]
+        for headline, category, expected in cases:
+            with self.subTest(headline=headline):
+                groups,_=triage({'news':[row(headline,1)]})
+                self.assertIn(expected,[x['topic'] for x in groups[category]])
+                self.assertNotIn('stock',[x['topic'] for items in groups.values() for x in items])
+
+    def test_live_v6_confirmed_recall_with_may(self):
+        self.assertEqual(classify('Another Grocery Recall: Bread May Contain Metal Fragments'),'negative / risk')
+
+    def test_live_v6_syndication(self):
+        a=dict(row('Wikipedia Faces 3x Higher Costs Due to AI-Driven Memory Shortage - PCMag Australia',1),publisher='PCMag Australia')
+        b=dict(row('Wikipedia Faces 3x Higher Costs Due to AI-Driven Memory Shortage - PCMag Middle East',2),publisher='PCMag Middle East')
+        self.assertEqual(len(unique_news([a,b])),1)
+
+    def test_live_v6_stock_match_requires_relation(self):
+        issuers=directory({'fields':['cik','name','ticker','exchange'],'data':[
+            [1,'Five Below Inc','FIVE','Nasdaq'],[2,'Applied Aerospace & Defense Inc','AADX','NYSE']]})
+        lead={'topic':'stock','evidence':{}}
+        self.assertFalse(candidates(lead,[],issuers,[row('Applied Aerospace & Defense supplier stock jumps',2)]))
+        lead={'topic':'Squishy Dumplings','evidence':{'Other news':[row('Five Below Sales Jump 25% as Viral Squishy Dumplings Draw Millions',1),row('Applied Aerospace & Defense supplier discusses Squishy Dumplings',2)]}}
+        self.assertEqual([x['ticker'] for x in candidates(lead,[],issuers)],['FIVE'])
+
+    def test_live_v6_app_evidence_and_irrelevance(self):
+        scan={'apps':[{'name':'DoorDash','url':'https://example.com/app','id':'1'}],
+              'trends':[row('al hilal sfc vs abha club standings',1),row('senator cramer',2)]}
+        groups,headlines=triage(scan)
+        self.assertEqual([x['topic'] for x in groups['watch']],['DoorDash'])
+        exported=json.loads(report({'research_groups':groups,'research_headlines':headlines}))
+        self.assertEqual(exported['groups']['watch'][0]['evidence']['App ranking'][0]['url'],'https://example.com/app')
+
 if __name__=='__main__':
     unittest.main()
