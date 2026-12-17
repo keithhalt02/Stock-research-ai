@@ -19,7 +19,7 @@ from auto_discovery import render as render_auto
 from demand_sources import render as render_demand_sources
 
 st.set_page_config(page_title='Market Intelligence', page_icon='🔎', layout='wide')
-VERSION = '5.1.0-preview'
+VERSION = '5.3.0-preview'
 
 def sec_contact_input(page_key):
     """Use private server secrets first; otherwise retain contact only in this session."""
@@ -76,6 +76,10 @@ def get_bytes(url, agent, max_bytes=30_000_000):
 @st.cache_data(ttl=86400, show_spinner=False)
 def sec_directory(agent):
     return json.loads(get_bytes('https://www.sec.gov/files/company_tickers.json', agent))
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def sec_exchange_directory(agent):
+    return json.loads(get_bytes('https://www.sec.gov/files/company_tickers_exchange.json', agent))
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def sec_data(cik, agent):
@@ -429,7 +433,10 @@ if page=='Discover':
     st.info('Find the brand owner, verify a US listing and estimate exposure to the trend before adding it to your watchlist. No automatic ownership mapping in this release.')
 
 elif page=='Auto scan':
-    render_auto(st, rss, news_url, links)
+    auto_contact=sec_contact_input('auto')
+    auto_agent='Personal Market Intelligence '+auto_contact
+    auto_loader=(lambda:sec_exchange_directory(auto_agent)) if re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',auto_contact or '') else None
+    render_auto(st, rss, news_url, links, load_directory=auto_loader)
     render_demand_sources(st)
 
 elif page=='Company':
