@@ -7,6 +7,7 @@ import re
 from urllib.parse import urlencode, urlparse, quote_plus
 from urllib.request import Request, urlopen
 from social_intelligence import analyze
+from demand_sources import apple_chart, rank_changes
 
 CATEGORIES = {
     'Toys / games': 'toys OR collectibles OR gaming',
@@ -34,7 +35,7 @@ def web_url(value):
     except (TypeError, ValueError):
         return False
 
-def scan(rss, news_url, categories, now, keyword=''):
+def scan(rss, news_url, categories, now, keyword='', fetch_apps=apple_chart):
     if not categories and not keyword:
         raise ValueError('Select a category or enter a keyword.')
     queries = [(c, '('+CATEGORIES[c]+') ("sold out" OR "viral" OR "surging demand" OR "shortage" OR "recall" OR "demand falls") when:7d') for c in categories]
@@ -48,9 +49,19 @@ def scan(rss, news_url, categories, now, keyword=''):
             return name, rows, None
         except Exception:
             return name, [], 'Feed unavailable; no conclusion can be drawn.'
+    apps, app_error = [], None
     with ThreadPoolExecutor(max_workers=4) as pool:
+        app_job = pool.submit(fetch_apps)
         results = list(pool.map(fetch, jobs))
+        try:
+            apps = app_job.result()
+            if not apps:
+                app_error = 'No usable app chart entries; no conclusion can be drawn.'
+        except Exception:
+            app_error = 'App Store chart unavailable; no conclusion can be drawn.'
     leads, trends, errors = {}, [], []
+    if app_error:
+        errors.append({'source':'US App Store top free apps','error':app_error})
     for name, rows, error in results:
         if error:
             errors.append({'source':name,'error':error})
@@ -75,7 +86,7 @@ def scan(rss, news_url, categories, now, keyword=''):
                           'published_utc':when.isoformat(),'categories':[name],
                           'headline_keywords':matches,'status':'Unverified headline lead'}
     return {'retrieved_utc':now.isoformat(),'news':sorted(leads.values(),key=lambda x:(bool(x['headline_keywords']),x['published_utc']),reverse=True)[:80],
-            'trends':trends[:35],'errors':errors,'queries':len(jobs)}
+            'trends':trends[:35],'apps':apps,'errors':errors,'queries':len(jobs)+1}
 
 def public_json(method, params):
     url = BLSKY+method+'?'+urlencode(params)
@@ -126,20 +137,26 @@ def thread_sample(url, fetch=public_json):
 
 def render(st, rss, news_url, links):
     st.header('Automatic discovery')
-    st.caption('One-click, on-demand research. No scheduled jobs or paid API required. News headlines and trending searches are leads, not evidence of sales.')
+    st.caption('One-click, on-demand research. No scheduled jobs or paid API required. News headlines, trending searches and app rankings are leads, not evidence of sales.')
     chosen=st.multiselect('Consumer categories',list(CATEGORIES),default=list(CATEGORIES))
     keyword=st.text_input('Optional product / brand keyword',max_chars=120,key='auto_keyword')
     if st.button('Scan for opportunities',type='primary'):
         st.session_state.pop('auto_scan',None)
         try:
-            with st.spinner('Checking public news and trend feeds…'):
-                st.session_state.auto_scan=scan(rss,news_url,chosen,datetime.now(timezone.utc),keyword)
+            with st.spinner('Checking public news, search trends and App Store rankings…'):
+                result=scan(rss,news_url,chosen,datetime.now(timezone.utc),keyword)
+                if result['apps']:
+                    prior=st.session_state.get('auto_apps_latest')
+                    result['app_prior_time']=prior['time'] if prior else None
+                    result['app_changes']=rank_changes(prior['rows'] if prior else [],result['apps'])
+                    st.session_state.auto_apps_latest={'rows':result['apps'],'time':result['retrieved_utc']}
+                st.session_state.auto_scan=result
         except ValueError as e:
             st.error(str(e))
     result=st.session_state.get('auto_scan')
     if result:
         st.caption('Last scan: '+result['retrieved_utc'])
-        st.write(f"{len(result['news'])} dated headline leads · {len(result['trends'])} trending topics · {len(result['errors'])} failed feeds")
+        st.write(f"{len(result['news'])} dated headline leads · {len(result['trends'])} trending topics · {len(result.get('apps',[]))} ranked apps · {len(result['errors'])} failed feeds")
         for error in result['errors']:
             st.warning(error['source']+': '+error['error'])
         st.subheader('Recent headline leads')
@@ -153,6 +170,12 @@ def render(st, rss, news_url, links):
             for row in result['trends']:
                 st.write(row['title'])
                 st.link_button('Open trend',row['url'])
+        if result.get('apps'):
+            with st.expander('US App Store top free apps — adoption leads'):
+                st.dataframe(result.get('app_changes',result['apps']),hide_index=True)
+                prior_time=result.get('app_prior_time')
+                st.caption('Compared with '+prior_time if prior_time else 'First successful scan; no rank-change baseline yet.')
+                st.caption('Rank changes compare successful scans in this browser session; not a fixed daily interval. Chart rank is not downloads, revenue or proof of demand acceleration.')
         st.caption('Feed publication time may differ from event time; results are incomplete, and syndication may repeat stories. Personal research preview; no commercial redistribution rights established.')
     st.subheader('Find social conversations')
     term=st.text_input('Search term for social sources',max_chars=120,key='auto_social_term')
