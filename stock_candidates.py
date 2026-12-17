@@ -1,6 +1,7 @@
 """US exchange issuer candidates, not verified brand ownership or recommendations."""
 import re
 from trend_leads import phrase, contains
+from headline_context import good_subject, clean_title
 
 EXCHANGES={'nasdaq','nyse','nyse american','nyse arca','cboe','cboe bzx','iex'}
 SUFFIXES={'inc','incorporated','corp','corporation','limited','ltd','llc','plc','co','company'}
@@ -37,7 +38,7 @@ def directory(payload):
 
 def candidates(lead, apps, issuers, extra_news=()):
     topic=phrase(lead.get('topic',''))
-    if not topic:
+    if not good_subject(lead.get('topic','')):
         return []
     by_name={}
     by_ticker={}
@@ -73,23 +74,30 @@ def candidates(lead, apps, issuers, extra_news=()):
             news.extend(evidence)
     news.extend(extra_news)
     for row in news:
-        title=str(row.get('title',''))
+        title=clean_title(row.get('title',''),row.get('publisher',''))
         if not contains(title,topic):
             continue
         url=row.get('url',row.get('link',''))
         for ticker in set(re.findall(r'\$([A-Z][A-Z0-9.-]{0,14})\b|(?:NYSE|NASDAQ|AMEX)\s*:\s*([A-Z][A-Z0-9.-]{0,14})\b',title)):
             symbol=next((s for s in ticker if s),'')
             for issuer in by_ticker.get(symbol,[]):
-                add(issuer,'Explicit ticker in topic-related headline; relationship unverified',url)
-        # Require legal issuer name or a distinctive multiword alias in a relationship headline.
-        relationship=bool(re.search(r'\b(owned by|parent company|subsidiary|manufactured by|maker of|made by|acquired|supplier|supplies|distributor|retailer|sells|partnership)\b',title,re.I))
-        if relationship:
-            for alias, records in by_name.items():
-                if len(alias.split())<2 or len(alias)<9:
-                    continue
-                if contains(title,alias):
-                    for issuer in records:
-                        add(issuer,'Issuer name in relationship-related headline; role and ownership unverified',url)
+                if issuer['alias']==topic or contains(title,issuer['alias']) and re.search(r'\b(?:owned by|made by|manufacturer|maker of|sells|sales)\b',title,re.I):
+                    add(issuer,'Explicit ticker and named commercial context; relationship unverified',url)
+        # Require an explicit connection, not two words co-occurring in a headline.
+        normalized=phrase(title)
+        for alias, records in by_name.items():
+            if alias==topic or not contains(title,alias):
+                continue
+            t=re.escape(topic)
+            n=re.escape(alias)
+            direct = (
+                rf"\b{t} (?:is |are )?(?:owned|manufactured|made|sold|distributed) by {n}\b",
+                rf"\b{n} (?:owns|manufactures|makes|sells|distributes|acquired) (?:the )?{t}\b",
+                rf"\b{n} sales (?:jump\w*|surge\w*|rise\w*|rose|soar\w*) (?:\d+ )?(?:as|because of|driven by) (?:viral )?{t}\b",
+            )
+            if any(re.search(p,normalized) for p in direct):
+                for issuer in records:
+                    add(issuer,'Explicit commercial relationship or sales attribution in headline; independent verification required',url)
     for issuer in by_name.get(issuer_name(topic),[]):
         for kind, evidence in lead.get('evidence',{}).items():
             if evidence:
