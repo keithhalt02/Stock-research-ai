@@ -285,10 +285,10 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
         st.write(f"{len(result['news'])} dated headline leads · {len(result['trends'])} trending topics · {len(result.get('apps',[]))} ranked apps · {len(result['errors'])} failed feeds")
         for error in result['errors']:
             st.warning(error['source']+': '+error['error'])
-        st.subheader('V6 research radar')
-        st.caption('Prioritizes reported demand clues and supply constraints, not popularity. Headline claims are unverified; market awareness is not assessed.')
+        st.subheader('V6.1 research radar')
+        st.caption('Prioritizes reported demand clues and supply constraints, not popularity. Headline claims are unverified; earliest observed reporting is not first disclosure or evidence of market pricing.')
         groups=result.get('research_groups',{})
-        st.download_button('Download entire research summary',report(result),file_name='research_v6.json',mime='application/json',key='v6_report')
+        st.download_button('Download entire research summary',report(result),file_name='research_v6_1.json',mime='application/json',key='v6_report')
         st.caption('Personal research summary with source links, issuer candidates and available financial scenarios. Excludes raw optional API data and social replies.')
         st.write(f"{len(groups.get('demand',[]))} demand clues · {len(groups.get('supply',[]))} supply constraints · {len(groups.get('risk',[]))} risks · {len(groups.get('watch',[]))} attention-only leads")
         sections={'Demand clues':'demand','Supply constraints':'supply','Negative / mixed signals':'risk','Attention-only watchlist':'watch'}
@@ -301,6 +301,9 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
         for index, lead in enumerate(leads):
             with st.expander(lead['topic']+' — '+str(lead['source_types'])+' feed types',expanded=index==0 and section!='Attention-only watchlist'):
                 st.caption(lead['status'])
+                if lead.get('first_observed_headline_utc'):
+                    st.caption('Earliest headline in this scan: '+lead['first_observed_headline_utc'])
+                st.caption(lead.get('market_awareness','Market awareness not assessed.'))
                 if lead['rank_gain_7d'] is not None:
                     st.write('App chart places gained in 7 days: '+str(lead['rank_gain_7d']))
                 if 'stock_candidates' in lead:
