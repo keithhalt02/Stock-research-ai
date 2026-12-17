@@ -18,6 +18,7 @@ def fixture():
             fact(400,'2025-12-31','2025-01-01',ANN)],
         'OperatingIncomeLoss':[fact(60,'2026-09-30','2026-07-01')],
         'ProfitLoss':[fact(36,'2026-09-30','2026-07-01')],
+        'NetIncomeLoss':[fact(15,'2026-09-30','2026-07-01')],
         'NetCashProvidedByUsedInOperatingActivities':[fact(132054,'2026-09-30','2026-01-01')],
         'PaymentsToAcquirePropertyPlantAndEquipment':[
             fact(1888,'2026-09-30','2026-01-01'),fact(4236,'2025-12-31','2025-01-01',ANN)],
@@ -40,9 +41,18 @@ class FinancialTruthTests(unittest.TestCase):
         self.assertEqual(y['facts'][0]['prior_year']['USD'],250)
     def test_distinct_margins(self):
         calcs={x['metric']:x['value'] for x in self.groups['Latest reported quarter (10-Q)']['calculations']}
-        self.assertEqual(calcs['Net profit margin'],36)
+        self.assertEqual(calcs['Consolidated net profit margin'],36)
+        self.assertEqual(calcs['Parent-attributable income / consolidated revenue'],15)
         self.assertEqual(calcs['Operating margin'],60)
         self.assertEqual(calcs['Revenue YoY'],25)
+    def test_parent_income_never_used_as_consolidated(self):
+        sub,facts=fixture()
+        del facts['facts']['us-gaap']['ProfitLoss']
+        groups=financial_periods(sub,facts,123)
+        q=next(g for g in groups if g['label']=='Latest reported quarter (10-Q)')
+        calcs={x['metric']:x['value'] for x in q['calculations']}
+        self.assertNotIn('Consolidated net profit margin',calcs)
+        self.assertEqual(calcs['Parent-attributable income / consolidated revenue'],15)
     def test_fcf_uses_same_period(self):
         calcs={x['metric']:x['value'] for x in self.groups['Latest interim year to date (10-Q)']['calculations']}
         self.assertEqual(calcs['Simple free cash flow'],130166)
