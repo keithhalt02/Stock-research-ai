@@ -153,26 +153,7 @@ def timing_assessment(lead, rows, now, company_names=(), failed=False):
         last = tokens[-1]
         stem = last[:-1] if len(last)>3 and last.endswith('s') else last
         return bool(re.search(r'\b'+r'\W+'.join([re.escape(t) for t in tokens[:-1]]+[re.escape(stem)+'s?'])+r'\b', text.lower()))
-    names = [re.sub(r'(?:[,\s]+(?:incorporated|inc|corporation|corp|limited|ltd|plc)\.?)+
-    """Personal scan summary only. Exclude secrets, raw comments and optional API payloads."""
-    groups = {}
-    for name, leads in result.get('research_groups',{}).items():
-        groups[name] = []
-        for lead in leads:
-            evidence = {k:[{f:e.get(f,'') for f in ('title','url','publisher')} for e in rows]
-                        for k, rows in lead.get('evidence',{}).items()
-                        if k in ('Demand-related headline','Other news','Search attention','App ranking')}
-            groups[name].append(dict(topic=lead['topic'],status=lead['status'],
-                 rank_gain_7d=lead.get('rank_gain_7d'),evidence=evidence,market_awareness=lead.get('market_awareness','Market awareness not assessed.'),first_observed_headline_utc=lead.get('first_observed_headline_utc'),
-                 market_timing=lead.get('market_timing',{'status':'Not checked; timing unknown'}),
-                 stock_candidates=lead.get('stock_candidates',[]),
-                 ownership_search=lead.get('ownership_search','not requested')))
-    return json.dumps(dict(version='V6.1 research triage',retrieved_utc=result.get('retrieved_utc'),
-        limitations='Personal research only. Headline claims and ranks are not verified sales; company matches and financial exposure are unverified. Earliest observed headline is not first disclosure or price reaction. Market pricing and actual demand acceleration remain unverified. Commercial redistribution rights not established.',
-        groups=groups,headline_counts={k:len(v) for k,v in result.get('research_headlines',{}).items()},
-        headlines={k:[{f:row.get(f,'') for f in ('title','url','publisher','published_utc')} for row in rows] for k,rows in result.get('research_headlines',{}).items()},
-        errors=result.get('errors',[])),ensure_ascii=False,indent=2,default=str)
-, '', str(n), flags=re.I).strip() for n in company_names]
+    names = [re.sub(r'(?:[,\s]+(?:incorporated|inc|corporation|corp|limited|ltd|plc)\.?)+$', '', str(n), flags=re.I).strip() for n in company_names]
     names = [n for n in names if len(n)>2]
     observed = day(lead.get('first_observed_headline_utc'))
     cutoff = day(now)
