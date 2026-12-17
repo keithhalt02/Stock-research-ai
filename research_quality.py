@@ -202,6 +202,7 @@ def report(result):
                  rank_gain_7d=lead.get('rank_gain_7d'),evidence=evidence,market_awareness=lead.get('market_awareness','Market awareness not assessed.'),first_observed_headline_utc=lead.get('first_observed_headline_utc'),
                  market_timing=lead.get('market_timing',{'status':'Not checked; timing unknown'}),
                  demand_acceleration=lead.get('demand_acceleration',{'status':'Not checked; acceleration unknown'}),
+                 cross_source_demand=lead.get('cross_source_demand',{'status':'Social evidence not linked','score':None}),
                  stock_candidates=lead.get('stock_candidates',[]),
                  ownership_search=lead.get('ownership_search','not requested')))
     return json.dumps(dict(version='V6.1 research triage',retrieved_utc=result.get('retrieved_utc'),
