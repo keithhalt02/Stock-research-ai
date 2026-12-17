@@ -12,7 +12,7 @@ from demand_sources import apple_chart, rank_changes, youtube_chart
 from rank_history import compare as compare_history
 from research_quality import triage, report, timing_assessment
 from demand_acceleration import assess_headlines, windows as acceleration_windows
-from cross_source_demand import attach_cross_source
+from cross_source_demand import attach_cross_source, social_first_candidate
 from stock_candidates import directory as parse_issuers, candidates as stock_candidates
 from materiality import annual_baseline, default_scenarios, required_exposure
 
@@ -365,8 +365,20 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
         except ValueError as e:
             st.error(str(e))
     result=st.session_state.get('auto_scan')
+    social_batch=st.session_state.get('social_result')
+    social_candidate=social_first_candidate(social_batch,datetime.now(timezone.utc).date()-timedelta(days=1),
+                                            (result or {}).get('research_groups',{}))
+    if social_candidate:
+        st.subheader('Social-first watchlist')
+        st.write(social_candidate['topic']+' — '+social_candidate['status'])
+        st.caption('Reported purchase trend: '+social_candidate['social_status'])
+        st.caption('Matched scanner lead: '+('yes' if social_candidate['news_match'] else 'not found')+' · Market timing: '+social_candidate['market_timing'])
+        if social_candidate['weekly']:
+            st.dataframe(social_candidate['weekly'],hide_index=True)
+        st.caption(social_candidate['limitation'])
     if result:
-        attach_cross_source(result,st.session_state.get('social_result'))
+        result['social_first_candidate']=social_candidate
+        attach_cross_source(result,social_batch)
         st.caption('Last scan: '+result['retrieved_utc'])
         st.write(f"{len(result['news'])} dated headline leads · {len(result['trends'])} trending topics · {len(result.get('apps',[]))} ranked apps · {len(result['errors'])} failed feeds")
         for error in result['errors']:
