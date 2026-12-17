@@ -1,6 +1,7 @@
 """V6 research triage. Headline claims and chart changes are not verified sales."""
 import re
 import json
+from datetime import datetime, timezone
 from trend_leads import discover, phrase, valid_term, contains
 from headline_context import clean_title, good_subject, subjects, NO_DEMAND, QUANTIFIED, DEMAND, POLITICAL_SPORT, FORECAST
 
@@ -103,8 +104,23 @@ def triage(scan):
             status = ('App rank improvement; adoption clue only.' if isinstance(gain,int) and gain>=5
                       else 'Attention only; no supported demand acceleration.')
         # Rank by distinct evidence types and explicit clues, not popularity or headline count.
-        awareness = 'Public reporting exists; earliest disclosure and market pricing not established.' if rows else 'Market awareness not assessed.'
-        lead.update(group=group,status=status,market_awareness=awareness,
+        dates=[]
+        urls={row['url'] for row in rows}
+        for item in news:
+            if item['url'] not in urls:
+                continue
+            try:
+                published=datetime.fromisoformat(item.get('published_utc','').replace('Z','+00:00'))
+                if published.tzinfo is not None:
+                    dates.append(published.astimezone(timezone.utc))
+            except (ValueError, TypeError, AttributeError):
+                pass
+        earliest=min(dates).isoformat() if dates else None
+        earnings=any(re.search(r'\b(earnings (?:call|release|report)|quarterly results|reported earnings|company guidance)\b',row['title'],re.I) for row in rows)
+        awareness = ('Explicit earnings-related headline found; check original release date.' if earnings else
+                     'Public reporting exists; earliest disclosure and market pricing not established.' if rows else
+                     'Market awareness not assessed.')
+        lead.update(group=group,status=status,market_awareness=awareness,first_observed_headline_utc=earliest,
                     priority=(4 if group=='demand' else 2 if group=='supply' else 0)
                     + min(lead.get('source_types',1),3)
                     + (2 if isinstance(gain,int) and gain>=5 else 0))
@@ -127,11 +143,11 @@ def report(result):
                         for k, rows in lead.get('evidence',{}).items()
                         if k in ('Demand-related headline','Other news','Search attention','App ranking')}
             groups[name].append(dict(topic=lead['topic'],status=lead['status'],
-                 rank_gain_7d=lead.get('rank_gain_7d'),evidence=evidence,market_awareness=lead.get('market_awareness','Market awareness not assessed.'),
+                 rank_gain_7d=lead.get('rank_gain_7d'),evidence=evidence,market_awareness=lead.get('market_awareness','Market awareness not assessed.'),first_observed_headline_utc=lead.get('first_observed_headline_utc'),
                  stock_candidates=lead.get('stock_candidates',[]),
                  ownership_search=lead.get('ownership_search','not requested')))
     return json.dumps(dict(version='V6.1 research triage',retrieved_utc=result.get('retrieved_utc'),
-        limitations='Personal research only. Headline claims and ranks are not verified sales; company matches and financial exposure are unverified. Market awareness not assessed. Commercial redistribution rights not established.',
+        limitations='Personal research only. Headline claims and ranks are not verified sales; company matches and financial exposure are unverified. Earliest observed headline is not first disclosure or price reaction. Market pricing and actual demand acceleration remain unverified. Commercial redistribution rights not established.',
         groups=groups,headline_counts={k:len(v) for k,v in result.get('research_headlines',{}).items()},
         headlines={k:[{f:row.get(f,'') for f in ('title','url','publisher','published_utc')} for row in rows] for k,rows in result.get('research_headlines',{}).items()},
         errors=result.get('errors',[])),ensure_ascii=False,indent=2,default=str)
