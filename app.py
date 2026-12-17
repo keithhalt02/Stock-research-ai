@@ -9,13 +9,39 @@ from urllib.parse import quote_plus, urlparse
 from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
 import streamlit as st
+from streamlit.errors import StreamlitSecretNotFoundError
 import pandas as pd
 import yfinance as yf
 from financial_truth import financial_periods
 from audit_guard import validate_review
 
 st.set_page_config(page_title='Market Intelligence', page_icon='🔎', layout='wide')
-VERSION = '3.1.1'
+VERSION = '3.1.2'
+
+def sec_contact_input(page_key):
+    """Use private server secrets first; otherwise retain contact only in this session."""
+    def valid(value):
+        return isinstance(value,str) and bool(re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',value.strip()))
+    try:
+        saved=st.secrets.get('SEC_CONTACT_EMAIL','')
+        private=st.secrets.get('PRIVATE_APP_CONFIRMED',False) is True
+    except (FileNotFoundError,StreamlitSecretNotFoundError):
+        saved=''
+        private=False
+    if private and valid(saved):
+        st.success('Saved SEC contact configured. No email entry needed.')
+        return saved.strip()
+    if saved:
+        st.warning('Saved SEC contact is invalid or private-app confirmation is missing. Check your private Streamlit Secrets.')
+    key='sec_contact_widget_'+page_key
+    if key not in st.session_state:
+        st.session_state[key]=st.session_state.get('_sec_contact_session','')
+    def remember():
+        st.session_state['_sec_contact_session']=st.session_state.get(key,'').strip()
+    contact=st.text_input('SEC contact email (optional; required for SEC requests)',type='password',
+                          key=key,on_change=remember,placeholder='you@example.com').strip()
+    st.caption('Session entry is temporary. To remember it across visits, keep the app private and set SEC_CONTACT_EMAIL in Streamlit Secrets. The contact is sent to SEC for data access, not to the AI.')
+    return contact
 
 def stamp():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -370,7 +396,7 @@ def trends_csv(upload):
 for key,default in [('watch',[]),('evidence',[]),('research',{}),('feeds',{}),('scenarios',{})]:
     if key not in st.session_state: st.session_state[key]=default
 st.title('Market Intelligence')
-st.caption('v3.1.1 • Financial Truth Engine + opportunity discovery • Optional free-plan AI chat')
+st.caption('v3.1.2 • Financial Truth Engine + opportunity discovery • Optional free-plan AI chat')
 page=st.radio('Research desk',['Discover','Company','Valuation','Evidence','Watchlist','AI chat','AI review'],horizontal=True,label_visibility='collapsed')
 st.caption('Research tool, not a trading signal. Missing data is not zero. No automatic trades.')
 
@@ -401,9 +427,9 @@ if page=='Discover':
 
 elif page=='Company':
     st.header('Company research')
+    contact=sec_contact_input('company')
     with st.form('company'):
         ticker=st.text_input('US-listed ticker',value='LB').strip().upper()
-        contact=st.text_input('SEC contact email (optional; required for SEC requests)',placeholder='you@example.com',type='password')
         go=st.form_submit_button('Research company',type='primary')
     if go:
         if not ticker_ok(ticker): st.error('Invalid ticker.')
@@ -649,13 +675,7 @@ elif page=='AI chat':
             return 'Review unavailable; draft has not been audited. Unexpected response format.',False
     review_model=st.selectbox('Skeptical review model',['openai/gpt-oss-20b','openai/gpt-oss-120b'],key='review_model',help='The smaller model is the default for a lightweight second opinion. Both models have free-plan limits; a review uses one additional request.')
     with st.expander('Financial cross-check settings'):
-        try:
-            saved_contact=st.secrets.get('SEC_CONTACT_EMAIL','')
-        except (FileNotFoundError,StreamlitSecretNotFoundError):
-            saved_contact=''
-        if not isinstance(saved_contact,str): saved_contact=''
-        sec_contact=st.text_input('SEC contact email (optional; stays out of AI requests)',value=saved_contact if private_confirmed else '',type='password',key='chat_sec_contact').strip()
-        st.caption('SEC requires a declared contact for fair access. For one-time setup in your private Streamlit Secrets, use SEC_CONTACT_EMAIL. No paid API key required.')
+        sec_contact=sec_contact_input('chat')
         auto_finance=st.checkbox('Check explicit stock tickers before answering',value=True,key='auto_finance')
         auto_discovery_finance=st.checkbox('Cross-check up to three discovered stock tickers after a broad opportunity scan',value=True,key='auto_discovery_finance',help='Only symbols explicitly marked by the AI are checked. Issuer matching does not establish product ownership. Uses public data requests; no extra AI request.')
         explicit_tickers=st.text_input('Optional tickers to check (up to three, comma separated)',max_chars=60,key='chat_explicit_tickers')
