@@ -50,6 +50,20 @@ class QualityTests(unittest.TestCase):
         self.assertNotIn('PRIVATE',json.dumps(data))
         self.assertEqual(data['headlines']['supply constraint'][0]['url'],'https://example.com/1')
 
+    def test_contradictory_evidence_is_preserved(self):
+        rows=[row('Widget sold out at stores',1),row('Widget sales fell in stores',2)]
+        groups,_=triage({'news':rows})
+        self.assertFalse(groups['demand'])
+        self.assertEqual(groups['risk'][0]['topic'],'Widget')
+
+    def test_negation_is_not_a_duplicate(self):
+        rows=[row('Widget sold out at every store across the country',1),
+              row('Widget not sold out at every store across the country',2)]
+        self.assertEqual(len(unique_news(rows)),2)
+        groups,_=triage({'news':rows})
+        self.assertFalse(groups['demand'])
+        self.assertEqual(groups['watch'][0]['topic'],'Widget')
+
     def test_distinctive_developer_prefix(self):
         issuers=directory({'fields':['cik','name','ticker','exchange'],
                            'data':[[1,'Example Credit Financial Corp','ECF','NYSE']]})
