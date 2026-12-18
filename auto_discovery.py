@@ -135,7 +135,7 @@ def scan(rss, news_url, categories, now, keyword='', fetch_apps=apple_chart,
                 continue
             if when is None or not now-timedelta(days=7) <= when <= now:
                 continue
-            key = headline_identity(title,row.get('source','')) or link
+            key = (headline_identity(title,row.get('source','')) or link, when.date().isoformat())
             if key in leads:
                 if name not in leads[key]['categories']:
                     leads[key]['categories'].append(name)
@@ -461,7 +461,7 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
                         result['errors'].append({'source':source.get('provider','Social')+': '+source['topic'],'error':error})
                 if journal_enabled:
                     try:
-                        scope=journal.scope_key(chosen,effective_keyword)
+                        scope=journal.scope_key(chosen,'v64-rss100-dedup '+effective_keyword)
                         item=journal.snapshot(result,scope,result.get('news_coverage_ok',False))
                         day=now.date()
                         records=st.session_state.get('v63_journal',[])
