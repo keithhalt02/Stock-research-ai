@@ -10,7 +10,7 @@ class ReliabilityTests(unittest.TestCase):
         requests=[]
         def fetch(req):
             requests.append(req)
-            return {'accessJwt':'fixture-token'} if req.method=='POST' else {'posts':[]}
+            return {'accessJwt':'fixture-token'} if req.get_method()=='POST' else {'posts':[]}
         search=bluesky_authenticated('fixture.bsky.social','fixture-password',fetch)
         self.assertEqual(search('app.bsky.feed.searchPosts',{'q':'toy'}),{'posts':[]})
         self.assertNotIn('fixture-token',requests[1].full_url)
