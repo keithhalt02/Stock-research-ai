@@ -39,7 +39,7 @@ def validate(rows,today):
             raise ValueError("Invalid journal scope")
         day=date.fromisoformat(row["day"])
         if day>today: raise ValueError("Future journal date")
-        if type(row.get("complete")) is not bool or type(row.get("headline_count")) is not int or not 0<=row["headline_count"]<=80:
+        if type(row.get("complete")) is not bool or type(row.get("headline_count")) is not int or not 0<=row["headline_count"]<=200:
             raise ValueError("Invalid coverage or count")
         topics=row.get("topics")
         if not isinstance(topics,list) or len(topics)>75: raise ValueError("Invalid topics")
@@ -47,7 +47,7 @@ def validate(rows,today):
         for t in topics:
             if (not isinstance(t,dict) or not isinstance(t.get("topic"),str) or not 1<=len(t["topic"])<=120
                 or t.get("group") not in GROUPS[:3] or type(t.get("headline_count")) is not int
-                or not 0<=t["headline_count"]<=80):
+                or not 0<=t["headline_count"]<=200):
                 raise ValueError("Invalid topic")
             output.append({k:t[k] for k in ("topic","group","headline_count")})
         if day>=today-timedelta(days=LIMIT-1):

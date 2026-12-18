@@ -19,6 +19,7 @@ from discovery_v62 import (merge_groups, brand_matches, match_social_batch,
                            discover_social, apply_event_review, add_social_watch, consolidate_memory)
 from social_reliability import youtube_sample, youtube_json
 import scan_journal as journal
+from reliability_v64 import RSS_LIMIT, NEWS_LIMIT, headline_identity, news_coverage, bluesky_authenticated, mastodon_sample
 
 CATEGORIES = {
     'Toys / games': 'toys OR collectibles OR gaming',
@@ -116,7 +117,7 @@ def scan(rss, news_url, categories, now, keyword='', fetch_apps=apple_chart,
                 optional_rows[name]=rows
             except Exception:
                 optional_errors.append({'source':name,'error':'Unavailable or quota/key invalid; no conclusion can be drawn.'})
-    news_coverage_ok=all(not error and len(rows)<35 for name,rows,error in results if name!='US trending searches')
+    news_coverage_ok=all(not error and len(rows)<RSS_LIMIT for name,rows,error in results if name!='US trending searches')
     leads, trends, errors = {}, [], list(optional_errors)
     if app_error:
         errors.append({'source':'US App Store top free apps','error':app_error})
@@ -134,7 +135,7 @@ def scan(rss, news_url, categories, now, keyword='', fetch_apps=apple_chart,
                 continue
             if when is None or not now-timedelta(days=7) <= when <= now:
                 continue
-            key = link
+            key = (headline_identity(title,row.get('source','')) or link, when.date().isoformat())
             if key in leads:
                 if name not in leads[key]['categories']:
                     leads[key]['categories'].append(name)
@@ -143,8 +144,13 @@ def scan(rss, news_url, categories, now, keyword='', fetch_apps=apple_chart,
             leads[key] = {'title':title,'url':link,'publisher':str(row.get('source','')),
                           'published_utc':when.isoformat(),'categories':[name],
                           'headline_keywords':matches,'status':'Unverified headline lead'}
-    return {'retrieved_utc':now.isoformat(),'news':sorted(leads.values(),key=lambda x:(bool(x['headline_keywords']),x['published_utc']),reverse=True)[:80],
-            'trends':trends[:35],'apps':apps,'optional_sources':optional_rows,'errors':errors,'queries':len(jobs)+1+len(optional_jobs),'news_coverage_ok':news_coverage_ok and len(leads)<80}
+    for name, rows, error in results:
+        if name!='US trending searches' and not error and (len(rows)>=RSS_LIMIT or any(as_date(r.get('date','')) is None for r in rows)):
+            errors.append({'source':name,'error':'Feed capped or undated; coverage incomplete.'})
+    if len(leads)>NEWS_LIMIT:
+        errors.append({'source':'Combined news','error':'Combined headline limit reached; coverage incomplete.'})
+    return {'retrieved_utc':now.isoformat(),'news':sorted(leads.values(),key=lambda x:(bool(x['headline_keywords']),x['published_utc']),reverse=True)[:NEWS_LIMIT],
+            'trends':trends[:35],'apps':apps,'optional_sources':optional_rows,'errors':errors,'queries':len(jobs)+1+len(optional_jobs),'news_coverage_ok':news_coverage_ok and news_coverage(results,len(leads)) and all(as_date(row.get('date','')) is not None for name,rows,error in results if name!='US trending searches' for row in rows)}
 
 def public_json(method, params):
     url = BLSKY+method+'?'+urlencode(params)
@@ -256,8 +262,8 @@ def attach_market_timing(result, rss, news_url):
                     if when and now-timedelta(days=365)<=when<=now and web_url(row.get('link','')):
                         rows.append(dict(title=str(row.get('title','')),url=row['link'],
                                          publisher=str(row.get('source','')),published_utc=when.isoformat()))
-                # app.rss returns at most 35 items, so a full feed is not exhaustive.
-                if len(found)>=35: failed = True
+                # app.rss returns at most 100 items, so a full feed is not exhaustive.
+                if len(found)>=RSS_LIMIT: failed = True
             except Exception:
                 failed = True
         return timing_assessment(lead, rows, result['retrieved_utc'], names, failed)
@@ -291,9 +297,9 @@ def attach_demand_acceleration(result, rss, news_url):
             batch={'rows':[],'failed':False,'truncated':False}
             try:
                 found,_=rss(news_url(q))
-                # app.rss returns at most 35 rows. A full result is potentially capped.
-                batch['truncated']=len(found)>=35
-                for row in found[:35]:
+                # app.rss returns at most 100 rows. A full result is potentially capped.
+                batch['truncated']=len(found)>=RSS_LIMIT
+                for row in found[:RSS_LIMIT]:
                     when=as_date(row.get('date',''))
                     if when is None:
                         batch['failed']=True
@@ -372,9 +378,14 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
     keyword=st.text_input('Optional product / brand keyword',max_chars=120,key='auto_keyword')
     social_batch=st.session_state.get('social_result')
     use_sample=st.checkbox('Include my latest analyzed comment subject in this scan',value=bool(social_batch),disabled=not bool(social_batch))
-    public_social=st.checkbox('Search public Bluesky posts (experimental, personal research only)',value=False)
-    st.caption('Optional: up to four rotating public search queries, one retry only on transient failures. No paid API or login. Raw posts are not retained; English posts do not establish US geography or purchases.')
-    youtube_fallback=st.checkbox('If Bluesky search is unavailable, sample YouTube comments using my configured key (up to 102 nominal quota units)',value=False,disabled=not bool(youtube_key))
+    bsky_id=str(private_setting(st,'BLUESKY_IDENTIFIER','')).strip() if private else ''
+    bsky_password=str(private_setting(st,'BLUESKY_APP_PASSWORD','')).strip() if private else ''
+    public_social=st.checkbox('Search Bluesky posts (experimental, personal research only)',value=False)
+    st.caption('Bluesky account connection: '+('configured' if bsky_id and bsky_password else 'not configured; public search only'))
+    mastodon_fallback=st.checkbox('If Bluesky is unavailable, sample public Mastodon hashtags (no key)',value=False,disabled=not public_social)
+    st.caption('Hashtag samples are not equivalent to keyword searches and cannot establish US geography or demand growth.')
+    st.caption('Optional: up to four rotating public search queries, one retry only on transient failures. No paid API; optional Bluesky-hosted account app password in private server secrets. Raw posts are not retained; English posts do not establish US geography or purchases.')
+    youtube_fallback=st.checkbox('If Bluesky search is unavailable, sample YouTube comments using my configured key (up to 102 nominal quota units)',value=False,disabled=not bool(youtube_key) or not public_social)
     st.caption('YouTube fallback requires a private configured API key and explicit opt-in. No paid API required for the base scan; Google quota and terms apply.')
     if st.button('Scan for opportunities',type='primary'):
         st.session_state.pop('auto_scan',None)
@@ -383,9 +394,23 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
                 now=datetime.now(timezone.utc)
                 sample_subject=str((social_batch or {}).get('subject','')).strip()[:120] if use_sample else ''
                 effective_keyword=keyword.strip() or sample_subject
-                social_discovery=discover_social(public_json,chosen,now,effective_keyword) if public_social else []
-                if public_social and youtube_fallback and youtube_key and social_discovery and all(x['status'].startswith('Unavailable') for x in social_discovery):
-                    query=effective_keyword or social_discovery[0]['query']
+                social_fetch=public_json
+                auth_error=None
+                if public_social and bsky_id and bsky_password:
+                    try:
+                        social_fetch=bluesky_authenticated(bsky_id,bsky_password)
+                    except Exception as exc:
+                        from social_reliability import error_kind
+                        auth_error=error_kind(exc)
+                social_discovery=discover_social(social_fetch,chosen,now,effective_keyword) if public_social else []
+                failed_queries=[x for x in social_discovery if x['status'].startswith('Unavailable')]
+                if public_social and mastodon_fallback:
+                    for failed in failed_queries[:4]:
+                        fallback=mastodon_sample(failed['topic'],now)
+                        if fallback is not None:
+                            social_discovery.append(fallback)
+                if public_social and youtube_fallback and youtube_key and failed_queries:
+                    query=effective_keyword or failed_queries[0]['query']
                     social_discovery.append(youtube_sample(lambda method,params:youtube_json(youtube_key,method,params),query,now))
                 result=scan(rss,news_url,chosen,now,effective_keyword,
                             fetch_youtube=(lambda:youtube_chart(youtube_key)) if youtube_key else None,
@@ -405,6 +430,8 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
                             result['daily_history'][source]=compare_history(history_path,source,rows,result['retrieved_utc'])
                         except Exception:
                             result['errors'].append({'source':source+' history','error':'Private history storage unavailable or invalid; live results retained.'})
+                if auth_error:
+                    result['errors'].append({'source':'Bluesky authenticated session','error':auth_error+'; public search attempted.'})
                 result['social_discovery']=social_discovery
                 result['research_groups'],result['research_headlines']=triage(result)
                 groups=apply_event_review(consolidate_memory(merge_groups(result['research_groups'])))
@@ -434,7 +461,7 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
                         result['errors'].append({'source':source.get('provider','Social')+': '+source['topic'],'error':error})
                 if journal_enabled:
                     try:
-                        scope=journal.scope_key(chosen,effective_keyword)
+                        scope=journal.scope_key(chosen,'v64-rss100-dedup '+effective_keyword)
                         item=journal.snapshot(result,scope,result.get('news_coverage_ok',False))
                         day=now.date()
                         records=st.session_state.get('v63_journal',[])
@@ -487,7 +514,7 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
         st.write(f"{len(result['news'])} dated headline leads · {len(result['trends'])} trending topics · {len(result.get('apps',[]))} ranked apps · {len(result['errors'])} failed feeds")
         for error in result['errors']:
             st.warning(error['source']+': '+error['error'])
-        st.subheader('V6.3 research radar')
+        st.subheader('V6.4 research radar')
         if journal_enabled and result.get('scan_history'):
             history=result['scan_history']
             st.write(f"Scan journal: {history['days_observed']} observed days; {history['complete_days']} uncapped, available days in this query scope.")
@@ -499,7 +526,7 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
         st.caption('Prioritizes reported demand clues and supply constraints, not popularity. Headline claims are unverified; earliest observed reporting is not first disclosure or evidence of market pricing.')
         groups=result.get('research_groups',{})
         st.caption('Cross-source rating links the latest Social Intelligence sample only when its exact product, US geography and four complete weeks match the scan. Analyze dated comments in Social Intelligence, then return here. No missing evidence is scored as zero.')
-        st.download_button('Download entire research summary',report(result),file_name='research_v6_3.json',mime='application/json',key='v6_report')
+        st.download_button('Download entire research summary',report(result),file_name='research_v6_4.json',mime='application/json',key='v6_report')
         st.caption('Personal research summary with source links, issuer candidates, event-review flags, private rank-history summaries and available financial scenarios. Excludes raw optional API data and social replies.')
         st.write(f"{len(groups.get('demand',[]))} demand clues · {len(groups.get('supply',[]))} supply constraints · {len(groups.get('risk',[]))} risks · {len(groups.get('watch',[]))} attention-only leads")
         sections={'Demand clues':'demand','Supply constraints':'supply','Negative / mixed signals':'risk','Attention-only watchlist':'watch'}
