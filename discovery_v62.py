@@ -7,6 +7,7 @@ from urllib.parse import quote_plus
 
 from social_intelligence import classify as classify_comment, normalize
 from headline_context import subjects
+from social_reliability import error_kind, retry_transient
 
 # Explicit portfolio source; candidate still requires current SEC directory match.
 BRANDS = [
@@ -101,15 +102,20 @@ def discover_social(fetch, categories, now, keyword=""):
     Search hits are selected observations, NOT a representative US sample or growth metric."""
     queries=[]
     if keyword.strip(): queries.append((keyword.strip()[:120],keyword.strip()[:120]))
-    queries.extend((SOCIAL_TERMS[c],SOCIAL_TERMS[c]+' "sold out"') for c in categories if c in SOCIAL_TERMS)
+    terms=[SOCIAL_TERMS[c] for c in categories if c in SOCIAL_TERMS]
+    if terms:
+        offset=now.date().toordinal()%len(terms)
+        terms=terms[offset:]+terms[:offset]
+    intent=['"sold out"','"where can I buy"','"finally got"','"restock"']
+    queries.extend((term,term+' '+intent[(i+now.date().toordinal())%len(intent)]) for i,term in enumerate(terms))
     def one(pair):
         label,query=pair
         link="https://bsky.app/search?q="+quote_plus(query)
-        record=dict(topic=label,query=query,url=link,matched_posts=0,signals={},candidate_topics=[],status="Unavailable; no conclusion")
+        record=dict(topic=label,query=query,url=link,matched_posts=0,signals={},candidate_topics=[],status="Unavailable; no conclusion",provider="Bluesky",errors=[])
         try:
-            payload=fetch("app.bsky.feed.searchPosts",{"q":query,"sort":"latest","limit":30,"lang":"en"})
+            payload=retry_transient(fetch,"app.bsky.feed.searchPosts",{"q":query,"sort":"latest","limit":30,"lang":"en"})
             posts=payload.get("posts")
-            if not isinstance(posts,list): return record
+            if not isinstance(posts,list): raise ValueError("Missing posts")
             seen=set(); candidates=set()
             for post in posts[:30]:
                 data=post.get("record") or {}
@@ -132,8 +138,8 @@ def discover_social(fetch, categories, now, keyword=""):
             record.update(matched_posts=len(seen),candidate_topics=sorted(candidates)[:10],
                           status="Bounded sample; geography and growth unverified",
                           capped=bool(payload.get("cursor")) or len(posts)>=30)
-        except Exception:
-            pass
+        except Exception as exc:
+            record["errors"].append(error_kind(exc))
         return record
     with ThreadPoolExecutor(max_workers=2) as pool:
         return list(pool.map(one,queries[:4]))
@@ -189,5 +195,40 @@ def add_social_watch(groups, discoveries):
             existing.add(identity)
             groups["watch"].append(dict(topic=topic,aliases=[topic],group="watch",
                 status="Public social phrase; verify product identity, geography and purchase evidence.",
-                evidence={"Public social search":[{"title":record.get("query",""),"url":record.get("url",""),"publisher":"Bluesky"}]},
+                evidence={"Public social search":[{"title":record.get("query",""),"url":record.get("url",""),"publisher":record.get("provider","Bluesky")}]},
                 rank_gain_7d=None,source_types=1,priority=1))
+
+
+# Narrow research family, not an asserted causal or issuer relationship.
+MEMORY_TITLE=re.compile(r"\b(?:memory(?:[- ]chip)?|ram|hbm|dram|nand)\s+(?:chip\s+)?(?:shortage|supply crunch|supply constraint|price hike)",re.I)
+MEMORY_LABEL=re.compile(r"\b(?:memory|ram|hbm|dram|nand)\b",re.I)
+
+def consolidate_memory(groups):
+    """Combine supply-only fragments when an explicit memory constraint is
+    present in a supporting headline. Keep all source links and aliases."""
+    matches=[]
+    for item in groups.get("supply",[]):
+        if not MEMORY_LABEL.search(item.get("topic","")): continue
+        if any(MEMORY_TITLE.search(e.get("title",""))
+               for kind,rows in item.get("evidence",{}).items() if "headline" in kind.lower() or "news" in kind.lower()
+               for e in rows):
+            matches.append(item)
+    if len(matches)<2: return groups
+    target=matches[0]
+    target["aliases"]=list(dict.fromkeys(["Memory chip shortage"]+
+        [a for item in matches for a in [item["topic"]]+item.get("aliases",[])]))
+    target["topic"]="Memory chip shortage"
+    target["status"]="Related reported memory supply constraints; geography, causes and beneficiaries require separate verification."
+    for item in matches[1:]:
+        for kind,rows in item.get("evidence",{}).items():
+            bucket=target["evidence"].setdefault(kind,[])
+            for e in rows:
+                if e.get("url") not in {v.get("url") for v in bucket}: bucket.append(e)
+        target["priority"]=max(target.get("priority",0),item.get("priority",0))
+        groups["supply"].remove(item)
+    target["rank_gain_7d"]=None
+    dates=[item.get("first_observed_headline_utc") for item in matches if item.get("first_observed_headline_utc")]
+    if dates: target["first_observed_headline_utc"]=min(dates)
+    target["source_types"]=len({"News" if "headline" in k.lower() or "news" in k.lower() else k
+                                 for k,v in target["evidence"].items() if v})
+    return groups
