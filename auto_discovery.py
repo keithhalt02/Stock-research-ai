@@ -15,7 +15,8 @@ from demand_acceleration import assess_headlines, windows as acceleration_window
 from cross_source_demand import attach_cross_source, social_first_candidate
 from stock_candidates import directory as parse_issuers, candidates as stock_candidates
 from materiality import annual_baseline, default_scenarios, required_exposure
-from discovery_v62 import merge_groups, brand_matches, match_social_batch, discover_social
+from discovery_v62 import (merge_groups, brand_matches, match_social_batch,
+                           discover_social, apply_event_review, add_social_watch)
 
 CATEGORIES = {
     'Toys / games': 'toys OR collectibles OR gaming',
@@ -252,6 +253,8 @@ def attach_market_timing(result, rss, news_url):
                     if when and now-timedelta(days=365)<=when<=now and web_url(row.get('link','')):
                         rows.append(dict(title=str(row.get('title','')),url=row['link'],
                                          publisher=str(row.get('source','')),published_utc=when.isoformat()))
+                # app.rss returns at most 35 items, so a full feed is not exhaustive.
+                if len(found)>=35: failed = True
             except Exception:
                 failed = True
         return timing_assessment(lead, rows, result['retrieved_utc'], names, failed)
@@ -375,11 +378,16 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
                             result['errors'].append({'source':source+' history','error':'Private history storage unavailable or invalid; live results retained.'})
                 result['social_discovery']=social_discovery
                 result['research_groups'],result['research_headlines']=triage(result)
-                groups=merge_groups(result['research_groups'])
+                groups=apply_event_review(merge_groups(result['research_groups']))
+                add_social_watch(groups,social_discovery)
+                result['include_social_sample']=bool(use_sample)
+                result['linked_social_batch']=social_batch if use_sample else None
                 # Unmatched analyzed subjects remain researchable without requiring news coverage.
                 if sample_subject and not any(match_social_batch(social_batch,lead) for items in groups.values() for lead in items):
                     groups['watch'].insert(0,dict(topic=sample_subject,aliases=[sample_subject],status='Imported social subject; sales and market timing unverified.',evidence={},rank_gain_7d=None,source_types=1,priority=1))
                 social_leads=[lead for items in groups.values() for lead in items if use_sample and match_social_batch(social_batch,lead)]
+                # Quarantined historical claims must not consume deep research slots.
+                social_leads=[lead for lead in social_leads if not lead.get('event_review',{}).get('historical_matches')]
                 result['trend_leads']=list({id(lead):lead for lead in social_leads+groups['demand']+groups['supply']+groups['risk']}.values())[:20]
                 if load_directory is not None:
                     try:
@@ -394,7 +402,7 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
         except ValueError as e:
             st.error(str(e))
     result=st.session_state.get('auto_scan')
-    social_batch=st.session_state.get('social_result')
+    social_batch=(result or {}).get('linked_social_batch') if (result or {}).get('include_social_sample') else None
     social_candidate=social_first_candidate(social_batch,datetime.now(timezone.utc).date()-timedelta(days=1),
                                             (result or {}).get('research_groups',{}))
     if social_candidate:
@@ -431,7 +439,7 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
         groups=result.get('research_groups',{})
         st.caption('Cross-source rating links the latest Social Intelligence sample only when its exact product, US geography and four complete weeks match the scan. Analyze dated comments in Social Intelligence, then return here. No missing evidence is scored as zero.')
         st.download_button('Download entire research summary',report(result),file_name='research_v6_2.json',mime='application/json',key='v6_report')
-        st.caption('Personal research summary with source links, issuer candidates and available financial scenarios. Excludes raw optional API data and social replies.')
+        st.caption('Personal research summary with source links, issuer candidates, event-review flags, private rank-history summaries and available financial scenarios. Excludes raw optional API data and social replies.')
         st.write(f"{len(groups.get('demand',[]))} demand clues · {len(groups.get('supply',[]))} supply constraints · {len(groups.get('risk',[]))} risks · {len(groups.get('watch',[]))} attention-only leads")
         sections={'Demand clues':'demand','Supply constraints':'supply','Negative / mixed signals':'risk','Attention-only watchlist':'watch'}
         section=st.selectbox('Research category',list(sections),key='v6_category')
@@ -443,6 +451,11 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
         for index, lead in enumerate(leads):
             with st.expander(lead['topic']+' — '+str(lead['source_types'])+' feed types',expanded=index==0 and section!='Attention-only watchlist'):
                 st.caption(lead['status'])
+                review=lead.get('event_review',{})
+                st.caption('Event-date check: '+review.get('status','Event date unverified'))
+                for event in review.get('historical_matches',[]):
+                    st.warning('Possible recycled event: original launch '+event['original_event_date']+'. New activity is not established.')
+                    st.markdown('[Original event evidence]('+event['source']+') · [Corroboration]('+event['corroboration']+')')
                 if len(lead.get('aliases',[]))>1:
                     st.caption('Related labels from shared evidence: '+', '.join(lead['aliases']))
                 if lead.get('first_observed_headline_utc'):
