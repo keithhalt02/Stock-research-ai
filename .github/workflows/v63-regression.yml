@@ -1,0 +1,20 @@
+name: V6.3 reliability regression
+on:
+  push:
+    branches: [research-intelligence-v6-3]
+  pull_request:
+    branches: [research-intelligence-v6-2-hardening]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m compileall -q .
+      - run: python -m unittest -v test_v63_reliability test_discovery_v62 test_v62_live_regression test_financial_truth

@@ -135,7 +135,7 @@ def triage(scan):
 
 
 # Historical headlines are evidence of public reporting, not proof of market pricing.
-INVESTOR_CONTEXT = re.compile(r'\b(?:earnings|quarterly results|investor day|investor presentation|analyst[s]?|company guidance|financial results|revenue (?:growth|surges?|jumps?|soars?|rises?|climbs?)|comparable sales|stock performance|share price|stock price|shares (?:surge[sd]?|jump[sed]*|rise[sn]?|rally|rallied|gain[sed]*|fall[sn]?|fell)|(?:up|down) \d+(?:\.\d+)?% (?:in|over|this|year))\b', re.I)
+INVESTOR_CONTEXT = re.compile(r'\b(?:earnings|quarterly results|investor day|investor presentation|analyst[s]?|company guidance|financial results|growth drivers?|drives? growth|upside ahead|posts? strong q[1-4]|revenue (?:growth|surges?|jumps?|soars?|rises?|climbs?)|comparable sales|stock performance|share price|stock price|shares (?:surge[sd]?|jump[sed]*|rise[sn]?|rally|rallied|gain[sed]*|fall[sn]?|fell)|(?:up|down) \d+(?:\.\d+)?% (?:in|over|this|year))\b', re.I)
 
 def timing_assessment(lead, rows, now, company_names=(), failed=False):
     """Separate discovery, publication and investor coverage; never infer an unseen event."""
@@ -152,9 +152,15 @@ def timing_assessment(lead, rows, now, company_names=(), failed=False):
             return False
         last = tokens[-1]
         stem = last[:-1] if len(last)>3 and last.endswith('s') else last
-        return bool(re.search(r'\b'+r'\W+'.join([re.escape(t) for t in tokens[:-1]]+[re.escape(stem)+'s?'])+r'\b', text.lower()))
+        parts=[re.escape(t) for t in tokens[:-1]]+[re.escape(stem)+'s?']
+        # Corporate initials may be printed as J.M., J M or JM.
+        pattern=parts[0]
+        for i,part in enumerate(parts[1:],1):
+            pattern+=(r'\W*' if len(tokens[i-1])==1 and len(tokens[i])==1 else r'\W+')+part
+        return bool(re.search(r'\b'+pattern+r'\b', text.lower()))
     names = [re.sub(r'(?:[,\s]+(?:incorporated|inc|corporation|corp|limited|ltd|plc)\.?)+$', '', str(n), flags=re.I).strip() for n in company_names]
     names = [n for n in names if len(n)>2]
+    if any(re.search(r'\bsmucker\b',n,re.I) for n in names): names.append('Smucker')
     # Source-specific topic identity matters; a company-only earnings story
     # is not evidence that investors knew about a particular product.
     aliases = [lead["topic"]]
@@ -212,11 +218,13 @@ def report(result):
                  cross_source_demand=lead.get('cross_source_demand',{'status':'Social evidence not linked','score':None}),
                  stock_candidates=lead.get('stock_candidates',[]),
                  ownership_search=lead.get('ownership_search','not requested')))
-    return json.dumps(dict(version='V6.2 research triage',retrieved_utc=result.get('retrieved_utc'),
+    return json.dumps(dict(version='V6.3 research triage',retrieved_utc=result.get('retrieved_utc'),
         limitations='Personal research only. Headline claims and ranks are not verified sales; company matches and financial exposure are unverified. Earliest observed headline is not first disclosure or price reaction. Market pricing and actual demand acceleration remain unverified. Commercial redistribution rights not established.',
         social_first_candidate=result.get('social_first_candidate'),
         social_discovery=result.get('social_discovery',[]),
         daily_history=result.get('daily_history',{}),
+        scan_history=result.get('scan_history'),
+        news_coverage_ok=result.get('news_coverage_ok'),
         groups=groups,headline_counts={k:len(v) for k,v in result.get('research_headlines',{}).items()},
         headlines={k:[{f:row.get(f,'') for f in ('title','url','publisher','published_utc')} for row in rows] for k,rows in result.get('research_headlines',{}).items()},
         errors=result.get('errors',[])),ensure_ascii=False,indent=2,default=str)

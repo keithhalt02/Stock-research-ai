@@ -16,7 +16,9 @@ from cross_source_demand import attach_cross_source, social_first_candidate
 from stock_candidates import directory as parse_issuers, candidates as stock_candidates
 from materiality import annual_baseline, default_scenarios, required_exposure
 from discovery_v62 import (merge_groups, brand_matches, match_social_batch,
-                           discover_social, apply_event_review, add_social_watch)
+                           discover_social, apply_event_review, add_social_watch, consolidate_memory)
+from social_reliability import youtube_sample, youtube_json
+import scan_journal as journal
 
 CATEGORIES = {
     'Toys / games': 'toys OR collectibles OR gaming',
@@ -114,6 +116,7 @@ def scan(rss, news_url, categories, now, keyword='', fetch_apps=apple_chart,
                 optional_rows[name]=rows
             except Exception:
                 optional_errors.append({'source':name,'error':'Unavailable or quota/key invalid; no conclusion can be drawn.'})
+    news_coverage_ok=all(not error and len(rows)<35 for name,rows,error in results if name!='US trending searches')
     leads, trends, errors = {}, [], list(optional_errors)
     if app_error:
         errors.append({'source':'US App Store top free apps','error':app_error})
@@ -141,7 +144,7 @@ def scan(rss, news_url, categories, now, keyword='', fetch_apps=apple_chart,
                           'published_utc':when.isoformat(),'categories':[name],
                           'headline_keywords':matches,'status':'Unverified headline lead'}
     return {'retrieved_utc':now.isoformat(),'news':sorted(leads.values(),key=lambda x:(bool(x['headline_keywords']),x['published_utc']),reverse=True)[:80],
-            'trends':trends[:35],'apps':apps,'optional_sources':optional_rows,'errors':errors,'queries':len(jobs)+1+len(optional_jobs)}
+            'trends':trends[:35],'apps':apps,'optional_sources':optional_rows,'errors':errors,'queries':len(jobs)+1+len(optional_jobs),'news_coverage_ok':news_coverage_ok and len(leads)<80}
 
 def public_json(method, params):
     url = BLSKY+method+'?'+urlencode(params)
@@ -264,7 +267,7 @@ def attach_market_timing(result, rss, news_url):
         lead['market_timing'] = assessment
         lead['market_awareness'] = assessment['status']+'. '+assessment['limitation']
         if assessment['search_incomplete']:
-            result['errors'].append({'source':'Historical timing: '+lead['topic'],'error':'One or more historical feeds unavailable; no early-signal conclusion.'})
+            result['errors'].append({'source':'Historical timing: '+lead['topic'],'error':'One or more historical feeds unavailable or capped; no early-signal conclusion.'})
     # Keep demand/supply/risk separate, but put already public leads behind unverified ones.
     # Unverified timing is not evidence of novelty and never earns a positive bonus.
     for items in result.get('research_groups',{}).values():
@@ -326,8 +329,10 @@ def attach_materiality(result, load_financials):
                 try:
                     baseline=annual_baseline(load_financials(int(cik)))
                     checked[cik]={'baseline':baseline,'scenarios':default_scenarios(baseline)}
+                except ValueError as exc:
+                    checked[cik]={'error':str(exc)}
                 except Exception:
-                    checked[cik]={'error':'Reported annual USD revenue unavailable or ambiguous.'}
+                    checked[cik]={'error':'Annual filing retrieval or financial calculation unavailable.'}
             company['materiality']=checked.get(cik,{'error':'Not checked: five-issuer scan limit.'})
 
 def render(st, rss, news_url, links, load_directory=None, load_financials=None):
@@ -342,6 +347,25 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
     st.caption('Set private server secrets once. Keepa needs a separate API plan and explicit KEEPA_ENABLED=true; one list costs 50 tokens. No keys are stored in the repository.')
     history_path=str(private_setting(st,'RANK_HISTORY_PATH','')).strip() if private else ''
     history_sources={s.strip() for s in str(private_setting(st,'RANK_HISTORY_ALLOWED','')).split(',')} if history_path else set()
+    journal_today=datetime.now(timezone.utc).date()
+    journal_enabled=st.checkbox('Keep a personal aggregate scan journal (90 days)',value=False,key='v63_journal_enabled')
+    st.caption('Session history can be downloaded and restored; enable only when permitted to retain these aggregate observations. Private disk persistence additionally requires RANK_HISTORY_ALLOWED=scan-aggregate (or include it in the comma-separated list).')
+    if journal_enabled:
+        upload=st.file_uploader('Restore scan journal JSON',type=['json'],key='v63_journal_upload')
+        if upload and st.button('Restore journal',key='v63_journal_restore'):
+            try:
+                restored=journal.load_backup(upload.getvalue(),journal_today)
+                old=st.session_state.get('v63_journal',[])
+                merged=old
+                for item in restored: merged=journal.record(merged,item,journal_today)
+                st.session_state['v63_journal']=merged
+                st.success('Journal restored; no raw comments or source payloads imported.')
+            except (ValueError,TypeError,KeyError,OverflowError):
+                st.error('Invalid scan journal backup.')
+        if st.session_state.get('v63_journal'):
+            st.download_button('Download scan journal backup',journal.backup(st.session_state['v63_journal']),file_name='scan_journal.json',mime='application/json',key='v63_journal_backup')
+    else:
+        st.session_state.pop('v63_journal',None)
     st.caption('Daily rank history: '+('configured for '+', '.join(sorted(history_sources- {''})) if history_path and history_sources- {''} else 'not enabled'))
     st.caption('Enable only for sources whose terms permit 90-day storage, on a private persistent disk. YouTube data is not stored.')
     chosen=st.multiselect('Consumer categories',list(CATEGORIES),default=list(CATEGORIES))
@@ -349,7 +373,9 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
     social_batch=st.session_state.get('social_result')
     use_sample=st.checkbox('Include my latest analyzed comment subject in this scan',value=bool(social_batch),disabled=not bool(social_batch))
     public_social=st.checkbox('Search public Bluesky posts (experimental, personal research only)',value=False)
-    st.caption('Optional: up to four public search queries, no paid API or login. Search may be unavailable; raw posts are not retained. English posts do not establish US geography or purchases.')
+    st.caption('Optional: up to four rotating public search queries, one retry only on transient failures. No paid API or login. Raw posts are not retained; English posts do not establish US geography or purchases.')
+    youtube_fallback=st.checkbox('If Bluesky search is unavailable, sample YouTube comments using my configured key (up to 102 nominal quota units)',value=False,disabled=not bool(youtube_key))
+    st.caption('YouTube fallback requires a private configured API key and explicit opt-in. No paid API required for the base scan; Google quota and terms apply.')
     if st.button('Scan for opportunities',type='primary'):
         st.session_state.pop('auto_scan',None)
         try:
@@ -358,6 +384,9 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
                 sample_subject=str((social_batch or {}).get('subject','')).strip()[:120] if use_sample else ''
                 effective_keyword=keyword.strip() or sample_subject
                 social_discovery=discover_social(public_json,chosen,now,effective_keyword) if public_social else []
+                if public_social and youtube_fallback and youtube_key and social_discovery and all(x['status'].startswith('Unavailable') for x in social_discovery):
+                    query=effective_keyword or social_discovery[0]['query']
+                    social_discovery.append(youtube_sample(lambda method,params:youtube_json(youtube_key,method,params),query,now))
                 result=scan(rss,news_url,chosen,now,effective_keyword,
                             fetch_youtube=(lambda:youtube_chart(youtube_key)) if youtube_key else None,
                             fetch_amazon=(lambda:keepa_chart(keepa_key,category)) if keepa_enabled else None)
@@ -378,7 +407,7 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
                             result['errors'].append({'source':source+' history','error':'Private history storage unavailable or invalid; live results retained.'})
                 result['social_discovery']=social_discovery
                 result['research_groups'],result['research_headlines']=triage(result)
-                groups=apply_event_review(merge_groups(result['research_groups']))
+                groups=apply_event_review(consolidate_memory(merge_groups(result['research_groups'])))
                 add_social_watch(groups,social_discovery)
                 result['include_social_sample']=bool(use_sample)
                 result['linked_social_batch']=social_batch if use_sample else None
@@ -388,7 +417,9 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
                 social_leads=[lead for items in groups.values() for lead in items if use_sample and match_social_batch(social_batch,lead)]
                 # Quarantined historical claims must not consume deep research slots.
                 social_leads=[lead for lead in social_leads if not lead.get('event_review',{}).get('historical_matches')]
-                result['trend_leads']=list({id(lead):lead for lead in social_leads+groups['demand']+groups['supply']+groups['risk']}.values())[:20]
+                public_leads=[lead for lead in groups['watch'] if lead.get('evidence',{}).get('Public social search')][:2]
+                # Give public-only phrases bounded follow-up slots without claiming actual demand.
+                result['trend_leads']=list({id(lead):lead for lead in social_leads+public_leads+groups['demand']+groups['supply']+groups['risk']}.values())[:20]
                 if load_directory is not None:
                     try:
                         identify_stocks(result,rss,news_url,load_directory)
@@ -398,6 +429,26 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
                 attach_demand_acceleration(result,rss,news_url)
                 if load_financials is not None and result.get('stock_directory_checked'):
                     attach_materiality(result,load_financials)
+                for source in social_discovery:
+                    for error in source.get('errors',[]):
+                        result['errors'].append({'source':source.get('provider','Social')+': '+source['topic'],'error':error})
+                if journal_enabled:
+                    try:
+                        scope=journal.scope_key(chosen,effective_keyword)
+                        item=journal.snapshot(result,scope,result.get('news_coverage_ok',False))
+                        day=now.date()
+                        records=st.session_state.get('v63_journal',[])
+                        if history_path and 'scan-aggregate' in history_sources:
+                            try:
+                                for saved in journal.disk_record(history_path,item,day):
+                                    records=journal.record(records,saved,day)
+                            except Exception:
+                                result['errors'].append({'source':'Scan journal disk','error':'Private history unavailable; session and backup still work.'})
+                        records=journal.record(records,item,day)
+                        st.session_state['v63_journal']=records
+                        result['scan_history']=journal.summary(records,item,day)
+                    except (ValueError,TypeError,KeyError,OverflowError):
+                        result['errors'].append({'source':'Scan journal','error':'Invalid aggregate snapshot; scan retained.'})
                 st.session_state.auto_scan=result
         except ValueError as e:
             st.error(str(e))
@@ -414,6 +465,7 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
             st.dataframe(social_candidate['weekly'],hide_index=True)
         st.caption(social_candidate['limitation'])
     if result:
+        if not journal_enabled: result.pop('scan_history',None)
         result['social_first_candidate']=social_candidate
         attach_cross_source(result,social_batch)
         from cross_source_demand import combine
@@ -426,7 +478,8 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
             st.subheader('Public social discovery — research leads only')
             for item in result['social_discovery']:
                 st.write(item['topic']+' — '+item['status'])
-                st.caption(str(item['matched_posts'])+' unique recent search hits · '+str(item['signals']))
+                st.caption(item.get('provider','Bluesky')+' · '+str(item['matched_posts'])+' unique recent sample hits · '+str(item['signals']))
+                for error in item.get('errors',[]): st.warning(error)
                 if item['candidate_topics']:
                     st.write('Unverified product phrases: '+', '.join(item['candidate_topics']))
                 st.link_button('Inspect public search',item['url'])
@@ -434,11 +487,19 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
         st.write(f"{len(result['news'])} dated headline leads · {len(result['trends'])} trending topics · {len(result.get('apps',[]))} ranked apps · {len(result['errors'])} failed feeds")
         for error in result['errors']:
             st.warning(error['source']+': '+error['error'])
-        st.subheader('V6.2 research radar')
+        st.subheader('V6.3 research radar')
+        if journal_enabled and result.get('scan_history'):
+            history=result['scan_history']
+            st.write(f"Scan journal: {history['days_observed']} observed days; {history['complete_days']} uncapped, available days in this query scope.")
+            st.caption(history['limitation'])
+            if history['matched_topic_changes']:
+                st.dataframe(history['matched_topic_changes'],hide_index=True)
+            if not history['prior_7d_available']:
+                st.caption('Comparable uncapped seven-day baseline not available yet.')
         st.caption('Prioritizes reported demand clues and supply constraints, not popularity. Headline claims are unverified; earliest observed reporting is not first disclosure or evidence of market pricing.')
         groups=result.get('research_groups',{})
         st.caption('Cross-source rating links the latest Social Intelligence sample only when its exact product, US geography and four complete weeks match the scan. Analyze dated comments in Social Intelligence, then return here. No missing evidence is scored as zero.')
-        st.download_button('Download entire research summary',report(result),file_name='research_v6_2.json',mime='application/json',key='v6_report')
+        st.download_button('Download entire research summary',report(result),file_name='research_v6_3.json',mime='application/json',key='v6_report')
         st.caption('Personal research summary with source links, issuer candidates, event-review flags, private rank-history summaries and available financial scenarios. Excludes raw optional API data and social replies.')
         st.write(f"{len(groups.get('demand',[]))} demand clues · {len(groups.get('supply',[]))} supply constraints · {len(groups.get('risk',[]))} risks · {len(groups.get('watch',[]))} attention-only leads")
         sections={'Demand clues':'demand','Supply constraints':'supply','Negative / mixed signals':'risk','Attention-only watchlist':'watch'}
@@ -502,11 +563,12 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
                                 st.caption(assessment['error'])
                             else:
                                 base=assessment['baseline']
-                                st.caption('Reported annual financials through '+base['period_end']+' · USD')
-                                st.write(f"Revenue: {base['revenue']:,.0f} USD")
+                                currency=base.get('currency','USD')
+                                st.caption('Reported annual financials through '+base['period_end']+' · '+currency)
+                                st.write(f"Revenue: {base['revenue']:,.0f} {currency}")
                                 for label, key in [('Operating income','operating_income'),('Consolidated net income','net_income')]:
                                     if base[key] is not None:
-                                        st.write(f"{label}: {base[key]:,.0f} USD")
+                                        st.write(f"{label}: {base[key]:,.0f} {currency}")
                                 if base['revenue_yoy_pct'] is not None:
                                     st.write(f"Reported annual revenue growth: {base['revenue_yoy_pct']:.2f}%")
                                 st.markdown('[Annual filing]('+base['source']+')')
