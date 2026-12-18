@@ -329,8 +329,10 @@ def attach_materiality(result, load_financials):
                 try:
                     baseline=annual_baseline(load_financials(int(cik)))
                     checked[cik]={'baseline':baseline,'scenarios':default_scenarios(baseline)}
+                except ValueError as exc:
+                    checked[cik]={'error':str(exc)}
                 except Exception:
-                    checked[cik]={'error':'Reported annual USD revenue unavailable or ambiguous.'}
+                    checked[cik]={'error':'Annual filing retrieval or financial calculation unavailable.'}
             company['materiality']=checked.get(cik,{'error':'Not checked: five-issuer scan limit.'})
 
 def render(st, rss, news_url, links, load_directory=None, load_financials=None):
@@ -559,11 +561,12 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
                                 st.caption(assessment['error'])
                             else:
                                 base=assessment['baseline']
-                                st.caption('Reported annual financials through '+base['period_end']+' · USD')
-                                st.write(f"Revenue: {base['revenue']:,.0f} USD")
+                                currency=base.get('currency','USD')
+                                st.caption('Reported annual financials through '+base['period_end']+' · '+currency)
+                                st.write(f"Revenue: {base['revenue']:,.0f} {currency}")
                                 for label, key in [('Operating income','operating_income'),('Consolidated net income','net_income')]:
                                     if base[key] is not None:
-                                        st.write(f"{label}: {base[key]:,.0f} USD")
+                                        st.write(f"{label}: {base[key]:,.0f} {currency}")
                                 if base['revenue_yoy_pct'] is not None:
                                     st.write(f"Reported annual revenue growth: {base['revenue_yoy_pct']:.2f}%")
                                 st.markdown('[Annual filing]('+base['source']+')')
