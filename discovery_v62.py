@@ -11,7 +11,11 @@ from headline_context import subjects
 # Explicit portfolio source; candidate still requires current SEC directory match.
 BRANDS = [
     (r"\bm\s*[.·]\s*a\s*[.·]\s*c\b|\bmac cosmetics\b|\bmake.up art cosmetics\b",
-     "EL", "https://www.elcompanies.com/en/our-brands/mac", "M.A.C cosmetics"),
+     "EL", "https://www.elcompanies.com/en/our-brands/mac", "M.A.C cosmetics", "lauder"),
+    (r"\bplaystation\b|\bps5\b", "SONY",
+     "https://www.sony.com/en/SonyInfo/News/Press/202501/25-007E/", "PlayStation", "sony"),
+    (r"\buncrustables\b", "SJM",
+     "https://www.smuckersuncrustables.com/articles/brand-history", "Uncrustables", "smucker"),
 ]
 BAD_TOPIC = re.compile(r"^(?:it is time(?: to)?|is it time(?: to)?|what you need to know|here is why)$", re.I)
 SOCIAL_TERMS = {
@@ -60,6 +64,10 @@ def merge_groups(groups):
                 bucket=match["evidence"].setdefault(kind,[])
                 bucket.extend(e for e in rows if e.get("url") not in {v.get("url") for v in bucket})
             match["priority"]=max(match.get("priority",0),item.get("priority",0))
+            # Preserve rank history when only one alias has an observed baseline.
+            gains=[g for g in (match.get("rank_gain_7d"), item.get("rank_gain_7d")) if type(g) is int]
+            if gains and len(set(gains))==1: match["rank_gain_7d"]=gains[0]
+            elif len(set(gains))>1: match["rank_gain_7d"]=None
             dates=[d for d in (match.get("first_observed_headline_utc"),item.get("first_observed_headline_utc")) if d]
             if dates: match["first_observed_headline_utc"]=min(dates)
             match["source_types"]=len({"News" if "headline" in k.lower() or "news" in k.lower() else k for k,v in match["evidence"].items() if v})
@@ -70,11 +78,11 @@ def brand_matches(lead, issuers):
     """Small sourced registry, not an exhaustive or automatically refreshed ownership database."""
     topics=[lead.get("topic","")]+lead.get("aliases",[])
     out=[]
-    for pattern,ticker,url,name in BRANDS:
+    for pattern,ticker,url,name,issuer_word in BRANDS:
         if not any(re.search(pattern,t,re.I) for t in topics):
             continue
         for issuer in issuers:
-            if issuer["ticker"]==ticker and "lauder" in issuer["name"].casefold():
+            if issuer["ticker"]==ticker and issuer_word in issuer["name"].casefold():
                 item={k:v for k,v in issuer.items() if k!="alias"}
                 item["evidence"]=[{"reason":name+" appears in issuer's official brand portfolio; recheck current ownership and financial exposure","url":url}]
                 out.append(item)
@@ -129,3 +137,57 @@ def discover_social(fetch, categories, now, keyword=""):
         return record
     with ThreadPoolExecutor(max_workers=2) as pool:
         return list(pool.map(one,queries[:4]))
+
+
+# Explicit, independently sourced historical event, not a generic brand launch rule.
+# A new restock or relaunch must be evaluated independently, never assumed stale.
+HISTORICAL_EVENTS = [{
+    "identity": r"\btaraji\b.*\b(?:m\s*[.·]\s*a\s*[.·]\s*c|mac cosmetics)\b",
+    "claim": r"\bsold out so fast\b.*\b(?:mom|mother)\b",
+    "original_event_date": "2016-09-06",
+    "source": "https://www.allure.com/story/taraji-p-henson-mac-collection",
+    "corroboration": "https://www.essence.com/beauty/taraji-p-henson-mac-collection-sold-out/",
+}]
+
+def assess_event(lead):
+    """Publication time is never promoted to event time. Exact historical claim
+    matches are flagged for review; unrelated current claims remain unknown."""
+    rows=[e for kind,entries in lead.get("evidence",{}).items()
+          if "headline" in kind.lower() for e in entries]
+    hits=[]
+    for row in rows:
+        title=str(row.get("title",""))
+        for event in HISTORICAL_EVENTS:
+            if (re.search(event["identity"],title,re.I) and re.search(event["claim"],title,re.I)
+                    and not re.search(r"\b(?:relaunch|reissue|new collection|again|restock)\b",title,re.I)):
+                hits.append({k:v for k,v in event.items() if k not in ("identity","claim")}|{"headline_url":row.get("url","")})
+    return {"status":"Known historical claim; verify whether new event exists" if hits else "Event date unverified",
+            "historical_matches":hits,
+            "limitation":"RSS publication date is not event date. A historical match is a review flag, not proof no new event occurred."}
+
+def apply_event_review(groups):
+    for group,items in list(groups.items()):
+        for lead in items[:]:
+            review=assess_event(lead)
+            lead["event_review"]=review
+            if review["historical_matches"] and group in ("demand","supply"):
+                items.remove(lead)
+                lead.update(group="watch",priority=0,status=review["status"])
+                groups["watch"].append(lead)
+    return groups
+
+def add_social_watch(groups, discoveries):
+    """Surface distinct public social phrases for manual research only.
+    Never turn selected search hits into demand scores or verified purchases."""
+    existing={key(label) for items in groups.values() for lead in items
+              for label in [lead["topic"]]+lead.get("aliases",[])}
+    for record in discoveries:
+        for topic in record.get("candidate_topics",[])[:10]:
+            identity=key(topic)
+            if not identity or identity in existing or BAD_TOPIC.fullmatch(topic): continue
+            if len(existing)>200: return
+            existing.add(identity)
+            groups["watch"].append(dict(topic=topic,aliases=[topic],group="watch",
+                status="Public social phrase; verify product identity, geography and purchase evidence.",
+                evidence={"Public social search":[{"title":record.get("query",""),"url":record.get("url",""),"publisher":"Bluesky"}]},
+                rank_gain_7d=None,source_types=1,priority=1))
