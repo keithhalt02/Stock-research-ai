@@ -417,7 +417,9 @@ def render(st, rss, news_url, links, load_directory=None, load_financials=None):
                 social_leads=[lead for items in groups.values() for lead in items if use_sample and match_social_batch(social_batch,lead)]
                 # Quarantined historical claims must not consume deep research slots.
                 social_leads=[lead for lead in social_leads if not lead.get('event_review',{}).get('historical_matches')]
-                result['trend_leads']=list({id(lead):lead for lead in social_leads+groups['demand']+groups['supply']+groups['risk']}.values())[:20]
+                public_leads=[lead for lead in groups['watch'] if lead.get('evidence',{}).get('Public social search')][:2]
+                # Give public-only phrases bounded follow-up slots without claiming actual demand.
+                result['trend_leads']=list({id(lead):lead for lead in social_leads+public_leads+groups['demand']+groups['supply']+groups['risk']}.values())[:20]
                 if load_directory is not None:
                     try:
                         identify_stocks(result,rss,news_url,load_directory)
