@@ -13,6 +13,7 @@ from streamlit.errors import StreamlitSecretNotFoundError
 import pandas as pd
 import yfinance as yf
 from financial_truth import financial_periods
+from materiality import foreign_annual
 from audit_guard import validate_review
 from social_intelligence import render as render_social
 from auto_discovery import render as render_auto
@@ -438,7 +439,8 @@ elif page=='Auto scan':
     auto_loader=(lambda:sec_exchange_directory(auto_agent)) if re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',auto_contact or '') else None
     def auto_financials(cik):
         sub,facts,_=sec_data(cik,auto_agent)
-        return financial_periods(sub,facts,cik)
+        return {'periods':financial_periods(sub,facts,cik),
+                'foreign_baseline':foreign_annual(sub,facts,cik)}
     render_auto(st, rss, news_url, links, load_directory=auto_loader,
                 load_financials=auto_financials if auto_loader else None)
     render_demand_sources(st)
