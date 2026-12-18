@@ -7,10 +7,11 @@ import json
 import re
 from social_reliability import error_kind, recent
 from social_intelligence import classify, normalize
+from headline_context import subjects
 
 RSS_LIMIT = 100
 NEWS_LIMIT = 200
-MASTODON_TAGS = {'toy':'toys','snack':'snacks','makeup':'makeup','household':'home','electronics':'technology','sneaker':'sneakers','gaming':'gaming','tech':'technology','clothing':'fashion'}
+MASTODON_TAGS = {'toy':'toys','snack':'snacks','makeup':'makeup','household':'home','electronics':'technology','sneaker':'sneakers','sneakers':'sneakers','gaming':'gaming','tech':'technology','clothing':'fashion'}
 
 def read_json(request, opener=urlopen):
     with opener(request, timeout=12) as response:
@@ -50,6 +51,7 @@ def mastodon_sample(label, now, fetch=read_json):
         if not isinstance(rows,list):
             raise ValueError('Invalid timeline')
         seen=set()
+        candidates=set()
         for row in rows[:40]:
             if row.get('visibility')!='public' or row.get('reblog') or row.get('language')!='en' or not recent(row.get('created_at'),now):
                 continue
@@ -66,6 +68,11 @@ def mastodon_sample(label, now, fetch=read_json):
             out['matched_posts']+=1
             for signal in signals:
                 out['signals'][signal]=out['signals'].get(signal,0)+1
+            if 'Reported shortage' in signals:
+                for subject in subjects(value[:160]):
+                    if 1<=len(subject.split())<=6:
+                        candidates.add(subject)
+        out['candidate_topics']=sorted(candidates)[:10]
         out['sample_posts']=len(seen)
         out['capped']=len(rows)>=40
         out['status']='Bounded hashtag sample; product identity, geography and growth unverified'
