@@ -218,7 +218,7 @@ def report(result):
                  cross_source_demand=lead.get('cross_source_demand',{'status':'Social evidence not linked','score':None}),
                  stock_candidates=lead.get('stock_candidates',[]),
                  ownership_search=lead.get('ownership_search','not requested')))
-    return json.dumps(dict(version='V6.3 research triage',retrieved_utc=result.get('retrieved_utc'),
+    return json.dumps(dict(version='V6.4 research triage',retrieved_utc=result.get('retrieved_utc'),
         limitations='Personal research only. Headline claims and ranks are not verified sales; company matches and financial exposure are unverified. Earliest observed headline is not first disclosure or price reaction. Market pricing and actual demand acceleration remain unverified. Commercial redistribution rights not established.',
         social_first_candidate=result.get('social_first_candidate'),
         social_discovery=result.get('social_discovery',[]),
