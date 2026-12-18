@@ -158,8 +158,6 @@ def timing_assessment(lead, rows, now, company_names=(), failed=False):
     # Source-specific topic identity matters; a company-only earnings story
     # is not evidence that investors knew about a particular product.
     aliases = [lead["topic"]]
-    if not names:
-        aliases += lead.get("aliases",[])
     observed = day(lead.get('first_observed_headline_utc'))
     cutoff = day(now)
     evidence = []
