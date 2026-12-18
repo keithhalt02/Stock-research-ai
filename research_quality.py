@@ -135,7 +135,7 @@ def triage(scan):
 
 
 # Historical headlines are evidence of public reporting, not proof of market pricing.
-INVESTOR_CONTEXT = re.compile(r'\b(?:earnings|quarterly results|investor day|investor presentation|analyst[s]?|company guidance|financial results|revenue (?:growth|surges?|jumps?|soars?|rises?|climbs?)|comparable sales)\b', re.I)
+INVESTOR_CONTEXT = re.compile(r'\b(?:earnings|quarterly results|investor day|investor presentation|analyst[s]?|company guidance|financial results|revenue (?:growth|surges?|jumps?|soars?|rises?|climbs?)|comparable sales|stock performance|share price|stock price|shares (?:surge[sd]?|jump[sed]*|rise[sn]?|rally|rallied|gain[sed]*|fall[sn]?|fell)|(?:up|down) \d+(?:\.\d+)?% (?:in|over|this|year))\b', re.I)
 
 def timing_assessment(lead, rows, now, company_names=(), failed=False):
     """Separate discovery, publication and investor coverage; never infer an unseen event."""
@@ -155,6 +155,11 @@ def timing_assessment(lead, rows, now, company_names=(), failed=False):
         return bool(re.search(r'\b'+r'\W+'.join([re.escape(t) for t in tokens[:-1]]+[re.escape(stem)+'s?'])+r'\b', text.lower()))
     names = [re.sub(r'(?:[,\s]+(?:incorporated|inc|corporation|corp|limited|ltd|plc)\.?)+$', '', str(n), flags=re.I).strip() for n in company_names]
     names = [n for n in names if len(n)>2]
+    # Source-specific topic identity matters; a company-only earnings story
+    # is not evidence that investors knew about a particular product.
+    aliases = [lead["topic"]]
+    if not names:
+        aliases += lead.get("aliases",[])
     observed = day(lead.get('first_observed_headline_utc'))
     cutoff = day(now)
     evidence = []
@@ -163,10 +168,14 @@ def timing_assessment(lead, rows, now, company_names=(), failed=False):
         dt = day(row.get('published_utc'))
         title = clean_title(row.get('title',''),row.get('publisher',''))
         url = row.get('url','')
-        if not dt or not cutoff or not 0 <= (cutoff-dt).total_seconds() <= 365*86400 or not url.startswith('https://') or url in seen or not matches(title,lead['topic']):
+        if not dt or not cutoff or not 0 <= (cutoff-dt).total_seconds() <= 365*86400 or not url.startswith('https://') or url in seen or not any(matches(title, term) for term in aliases):
             continue
         seen.add(url)
         investor = bool(INVESTOR_CONTEXT.search(title) and any(matches(title,n) for n in names))
+        # Explicit investment language tied to the product still establishes
+        # investor-related coverage even when an issuer has not been resolved.
+        if not names and re.search(r'\b(?:analyst|investor|stock price|share price)\b',title,re.I):
+            investor = True
         commercial = classify(title) in ('demand clue','supply constraint')
         evidence.append((dt,dict(title=title,url=url,published_utc=dt.isoformat(),investor_coverage=investor,commercial_clue=commercial)))
     evidence.sort(key=lambda x:x[0])
@@ -197,9 +206,9 @@ def report(result):
         for lead in leads:
             evidence = {k:[{f:e.get(f,'') for f in ('title','url','publisher')} for e in rows]
                         for k, rows in lead.get('evidence',{}).items()
-                        if k in ('Demand-related headline','Other news','Search attention','App ranking')}
+                        if k in ('Demand-related headline','Other news','Search attention','App ranking','Public social search')}
             groups[name].append(dict(topic=lead['topic'],status=lead['status'],
-                 aliases=lead.get('aliases',[lead['topic']]),rank_gain_7d=lead.get('rank_gain_7d'),evidence=evidence,market_awareness=lead.get('market_awareness','Market awareness not assessed.'),first_observed_headline_utc=lead.get('first_observed_headline_utc'),
+                 aliases=lead.get('aliases',[lead['topic']]),event_review=lead.get('event_review',{'status':'Event date unverified'}),rank_gain_7d=lead.get('rank_gain_7d'),evidence=evidence,market_awareness=lead.get('market_awareness','Market awareness not assessed.'),first_observed_headline_utc=lead.get('first_observed_headline_utc'),
                  market_timing=lead.get('market_timing',{'status':'Not checked; timing unknown'}),
                  demand_acceleration=lead.get('demand_acceleration',{'status':'Not checked; acceleration unknown'}),
                  cross_source_demand=lead.get('cross_source_demand',{'status':'Social evidence not linked','score':None}),
@@ -209,6 +218,7 @@ def report(result):
         limitations='Personal research only. Headline claims and ranks are not verified sales; company matches and financial exposure are unverified. Earliest observed headline is not first disclosure or price reaction. Market pricing and actual demand acceleration remain unverified. Commercial redistribution rights not established.',
         social_first_candidate=result.get('social_first_candidate'),
         social_discovery=result.get('social_discovery',[]),
+        daily_history=result.get('daily_history',{}),
         groups=groups,headline_counts={k:len(v) for k,v in result.get('research_headlines',{}).items()},
         headlines={k:[{f:row.get(f,'') for f in ('title','url','publisher','published_utc')} for row in rows] for k,rows in result.get('research_headlines',{}).items()},
         errors=result.get('errors',[])),ensure_ascii=False,indent=2,default=str)
