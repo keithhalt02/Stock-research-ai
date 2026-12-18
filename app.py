@@ -14,6 +14,8 @@ import pandas as pd
 import yfinance as yf
 from financial_truth import financial_periods
 from materiality import foreign_annual
+from sec_reliability import financial_loader
+from reliability_v64 import RSS_LIMIT
 from audit_guard import validate_review
 from social_intelligence import render as render_social
 from auto_discovery import render as render_auto
@@ -308,9 +310,9 @@ def show_chat_financial_checks(records):
         st.divider()
 
 @st.cache_data(ttl=900, show_spinner=False)
-def rss(url):
+def rss(url,limit=35):
     root=ET.fromstring(get_bytes(url,'MarketIntelligence/2.0 RSS reader',2_000_000))
-    return [{'title':x.findtext('title',''),'date':x.findtext('pubDate',''),'source':x.findtext('source',''),'link':x.findtext('link','')} for x in root.findall('.//item')][:35],stamp()
+    return [{'title':x.findtext('title',''),'date':x.findtext('pubDate',''),'source':x.findtext('source',''),'link':x.findtext('link','')} for x in root.findall('.//item')][:limit],stamp()
 
 def news_url(query):
     return 'https://news.google.com/rss/search?q='+quote_plus(query)+'&hl=en-US&gl=US&ceid=US:en'
@@ -439,9 +441,11 @@ elif page=='Auto scan':
     auto_loader=(lambda:sec_exchange_directory(auto_agent)) if re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',auto_contact or '') else None
     def auto_financials(cik):
         sub,facts,_=sec_data(cik,auto_agent)
-        return {'periods':financial_periods(sub,facts,cik),
-                'foreign_baseline':foreign_annual(sub,facts,cik)}
-    render_auto(st, rss, news_url, links, load_directory=auto_loader,
+        def concept(taxonomy,tag):
+            url=f'https://data.sec.gov/api/xbrl/companyconcept/CIK{cik:010d}/{taxonomy}/{tag}.json'
+            return json.loads(get_bytes(url,auto_agent,12_000_000))
+        return financial_loader(sub,facts,cik,concept)
+    render_auto(st, lambda url:rss(url,RSS_LIMIT), news_url, links, load_directory=auto_loader,
                 load_financials=auto_financials if auto_loader else None)
     render_demand_sources(st)
 
